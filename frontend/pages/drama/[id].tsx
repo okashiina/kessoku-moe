@@ -5,7 +5,7 @@ import { GetServerSideProps, InferGetServerSidePropsType } from 'next';
 import { SparklesIcon } from '@heroicons/react/outline';
 import { NextSeo } from 'next-seo';
 
-import DramaPlayer from '@components/drama/DramaPlayer';
+import DramaSourcePlayer from '@components/drama/DramaSourcePlayer';
 import Header from '@components/Header';
 import CompanionChat, {
   type CompanionSeed,
@@ -183,7 +183,11 @@ const DramaWatch = ({
       <main className="mx-auto w-full max-w-[1440px] px-[5%] pb-20 pt-[30px] sm:pt-[42px]">
         <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-8">
           <div className="min-w-0">
-            <DramaPlayer tmdbId={show.id} season={season} episode={episode} />
+            <DramaSourcePlayer
+              tmdbId={show.id}
+              season={season}
+              episode={episode}
+            />
 
             <div className="mt-5">
               <p className="text-xs font-bold uppercase tracking-[0.2em] text-faint">
