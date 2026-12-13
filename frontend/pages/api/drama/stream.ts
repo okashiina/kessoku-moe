@@ -62,22 +62,38 @@ function makeProxyUrl(target: string, base: string): string {
   return `${base}/api/drama/stream?url=${encodeURIComponent(target)}`;
 }
 
+// Resolve a playlist URI against its playlist. Signed CDNs (vidmoly) put the
+// token only on the playlist URL and list some segments relatively, e.g. the
+// I-frame playlist's `seg-1-v1-a1.ts`; `new URL()` drops the base query, so
+// those requests 403. Carry the playlist's query over when the URI has none.
+function resolveUri(uri: string, baseUrl: string): string {
+  const abs = new URL(uri, baseUrl);
+  const base = new URL(baseUrl);
+  if (!abs.search && base.search && abs.host === base.host) {
+    abs.search = base.search;
+  }
+  return abs.toString();
+}
+
 function rewriteM3u8(text: string, baseUrl: string, proxyBase: string): string {
-  return text
-    .split('\n')
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
-      if (trimmed.startsWith('#')) {
-        return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
-          const abs = new URL(uri, baseUrl).toString();
-          return `URI="${makeProxyUrl(abs, proxyBase)}"`;
-        });
-      }
-      const abs = new URL(trimmed, baseUrl).toString();
-      return makeProxyUrl(abs, proxyBase);
-    })
-    .join('\n');
+  return (
+    text
+      .split('\n')
+      // Drop I-frame (trick-play) renditions: we never use them, and hls.js
+      // could pick them as tiny byte-range "levels" that stall or 403.
+      .filter((line) => !line.trim().startsWith('#EXT-X-I-FRAME-STREAM-INF'))
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
+            return `URI="${makeProxyUrl(resolveUri(uri, baseUrl), proxyBase)}"`;
+          });
+        }
+        return makeProxyUrl(resolveUri(trimmed, baseUrl), proxyBase);
+      })
+      .join('\n')
+  );
 }
 
 export const config = {
@@ -139,10 +155,9 @@ export default async function handler(
 
     if (isM3u8) {
       const text = await upstream.text();
-      const proto = req.headers['x-forwarded-proto'] || 'https';
-      const host = req.headers['x-forwarded-host'] || req.headers.host || '';
-      const proxyBase = `${proto}://${host}`;
-      const rewritten = rewriteM3u8(text, url, proxyBase);
+      // Root-relative proxy URLs: players resolve them against the playlist's
+      // own origin, so they work behind any host/proto (prod, localhost).
+      const rewritten = rewriteM3u8(text, url, '');
       res.setHeader('content-type', 'application/vnd.apple.mpegurl');
       res.send(rewritten);
       return;

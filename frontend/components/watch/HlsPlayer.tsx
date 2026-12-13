@@ -520,7 +520,11 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
     // Direct (non-HLS) sources — e.g. AllAnime's proxied MP4 (/file?…) — play
     // natively through the <video> element; hls.js only understands m3u8.
-    const isHlsSrc = /\/hls\?|\.m3u8(\?|$)/i.test(src);
+    // Also match a URL-encoded upstream (`.m3u8%3F…`), as the drama proxy
+    // passes it: /api/drama/stream?url=…master.m3u8%3Ft%3D…  Missing that sent
+    // drama HLS to <video src>, skipping hls.js (no ABR control, 360p start,
+    // and no playback at all on browsers without native HLS).
+    const isHlsSrc = /\/hls\?|\.m3u8(\?|%3F|$)/i.test(src);
     if (!isHlsSrc) {
       video.src = src;
       const resumeNative = () => {
