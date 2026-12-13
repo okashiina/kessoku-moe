@@ -1,9 +1,12 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 
-// Server-side drama source resolver. Tries upstream stream APIs for direct
-// mp4/m3u8 URLs. On hit the frontend plays them in our native HlsPlayer;
-// on miss it falls back to embed iframes instantly. Timeouts are aggressive
-// (4s per API) so the user never waits long.
+import { tryDramaCool } from '@utility/dramaCoolProvider';
+import { getShow } from '@utility/tmdb';
+import { tryViewAsian } from '@utility/viewAsianProvider';
+
+// Server-side drama source resolver. Tries upstream stream APIs first, then
+// DramaCool (cheerio + AES decrypt) for Asian dramas. On hit the frontend
+// plays them in our native HlsPlayer; on miss it falls back to embed iframes.
 
 const MAIN_API = 'https://moon2377-001-site1.itempurl.com/api/stream';
 const BACKUP_API = 'https://vidzy-0aej.onrender.com/api/stream';
@@ -13,6 +16,10 @@ const TIMEOUT_MS = 4000;
 // upstream on every episode navigation. TTL = 30 min.
 const negativeCache = new Map<string, number>();
 const NEG_TTL = 30 * 60 * 1000;
+
+// TMDB title cache so we don't re-fetch show details per episode.
+const titleCache = new Map<string, { name: string; ts: number }>();
+const TITLE_TTL = 60 * 60 * 1000;
 
 function isNegCached(key: string): boolean {
   const exp = negativeCache.get(key);
@@ -107,6 +114,19 @@ async function tryBackup(
   }
 }
 
+async function getTmdbTitle(tmdbId: string): Promise<string | null> {
+  const cached = titleCache.get(tmdbId);
+  if (cached && Date.now() - cached.ts < TITLE_TTL) return cached.name;
+  try {
+    const show = await getShow(Number(tmdbId));
+    const name = show.name || show.original_name;
+    if (name) titleCache.set(tmdbId, { name, ts: Date.now() });
+    return name || null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(
   req: NextApiRequest,
   res: NextApiResponse
@@ -124,7 +144,7 @@ export default async function handler(
     return res.json({ mode: 'embed' });
   }
 
-  // Race both APIs in parallel — first hit wins.
+  // Phase 1: race moonflix + vidzy (fast, 4s timeout each).
   const [main, backup] = await Promise.all([
     tryMain(id, s, e),
     tryBackup(id, s, e),
@@ -138,6 +158,31 @@ export default async function handler(
       provider: main ? 'moonflix' : 'vidzy',
       sources: [winner],
     });
+  }
+
+  // Phase 2: scrape-based providers — search by TMDB title, extract streams.
+  // Slower (multiple hops) but covers J/K/C-dramas that moonflix/vidzy miss.
+  const title = await getTmdbTitle(id);
+  if (title) {
+    // Race ViewAsian and DramaCool in parallel — first hit wins.
+    const [vaSources, dcSources] = await Promise.all([
+      tryViewAsian(title, Number(s), Number(e)),
+      tryDramaCool(title, Number(s), Number(e)),
+    ]);
+
+    let scrapeWinner: typeof vaSources = null;
+    if (vaSources?.length) scrapeWinner = vaSources;
+    else if (dcSources?.length) scrapeWinner = dcSources;
+    const scrapeProvider = vaSources?.length ? 'viewasian' : 'dramacool';
+
+    if (scrapeWinner) {
+      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+      return res.json({
+        mode: 'direct',
+        provider: scrapeProvider,
+        sources: scrapeWinner,
+      });
+    }
   }
 
   negativeCache.set(cacheKey, Date.now() + NEG_TTL);

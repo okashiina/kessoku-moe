@@ -43,8 +43,9 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
     setQIdx(0);
 
     const controller = new AbortController();
-    // Client-side timeout — 6s max (the API itself times out at 4s per upstream).
-    const timer = setTimeout(() => controller.abort(), 6000);
+    // Client-side timeout — 15s max. DramaCool needs multiple hops (search +
+    // episode page + server page + AES decrypt) so give it room.
+    const timer = setTimeout(() => controller.abort(), 15000);
     let superseded = false;
 
     fetch(
