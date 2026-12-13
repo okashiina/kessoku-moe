@@ -1,11 +1,28 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 
-// Server-side drama source resolver. Calls upstream stream APIs to get direct
-// mp4/m3u8 URLs for a given TMDB show, then returns them so the frontend can
-// play them in our native HlsPlayer instead of relying on third-party iframes.
+// Server-side drama source resolver. Tries upstream stream APIs for direct
+// mp4/m3u8 URLs. On hit the frontend plays them in our native HlsPlayer;
+// on miss it falls back to embed iframes instantly. Timeouts are aggressive
+// (4s per API) so the user never waits long.
 
 const MAIN_API = 'https://moon2377-001-site1.itempurl.com/api/stream';
 const BACKUP_API = 'https://vidzy-0aej.onrender.com/api/stream';
+const TIMEOUT_MS = 4000;
+
+// In-memory negative cache: "this tmdbId has no sources" avoids re-hitting
+// upstream on every episode navigation. TTL = 30 min.
+const negativeCache = new Map<string, number>();
+const NEG_TTL = 30 * 60 * 1000;
+
+function isNegCached(key: string): boolean {
+  const exp = negativeCache.get(key);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    negativeCache.delete(key);
+    return false;
+  }
+  return true;
+}
 
 interface UpstreamSource {
   url: string;
@@ -15,7 +32,7 @@ interface UpstreamSource {
 interface MainApiResponse {
   available?: boolean;
   sources?: UpstreamSource[];
-  m3u8_path?: string; // eslint-disable-line no-underscore-dangle -- upstream API field
+  m3u8_path?: string;
   base?: string;
 }
 
@@ -23,7 +40,71 @@ interface BackupApiResponse {
   available?: boolean;
   m3u8?: string;
   sources?: UpstreamSource[];
-  error?: string;
+}
+
+async function tryMain(
+  id: string,
+  s: string,
+  e: string
+): Promise<{ url: string; quality: string; isM3U8: boolean } | null> {
+  const params = new URLSearchParams({ tmdb: id, s, e });
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  try {
+    const resp = await fetch(`${MAIN_API}?${params}`, {
+      headers: { 'User-Agent': 'kessoku-moe/1.0' },
+      signal: ac.signal,
+    });
+    clearTimeout(t);
+    if (!resp.ok) return null;
+    const raw = await resp.json();
+    const data: MainApiResponse = {
+      ...raw,
+      // eslint-disable-next-line no-underscore-dangle -- upstream API field
+      base: raw._base ?? raw.base,
+    };
+    if (data?.available === false) return null;
+    const url =
+      data?.sources?.find((src) => src?.url)?.url ||
+      (data?.m3u8_path && data?.base
+        ? new URL(data.m3u8_path, `${data.base}/`).href
+        : null);
+    if (!url) return null;
+    return {
+      url,
+      quality: data.sources?.find((src) => src?.url)?.quality || 'auto',
+      isM3U8: url.includes('.m3u8'),
+    };
+  } catch {
+    clearTimeout(t);
+    return null;
+  }
+}
+
+async function tryBackup(
+  id: string,
+  s: string,
+  e: string
+): Promise<{ url: string; quality: string; isM3U8: boolean } | null> {
+  const params = new URLSearchParams({ type: 'tv', tmdb: id, s, e });
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  try {
+    const resp = await fetch(`${BACKUP_API}?${params}`, {
+      headers: { 'User-Agent': 'kessoku-moe/1.0' },
+      signal: ac.signal,
+    });
+    clearTimeout(t);
+    if (!resp.ok) return null;
+    const data: BackupApiResponse = await resp.json();
+    if (data?.available === false) return null;
+    const url = data?.m3u8 || data?.sources?.find((src) => src?.url)?.url;
+    if (!url) return null;
+    return { url, quality: 'auto', isM3U8: url.includes('.m3u8') };
+  } catch {
+    clearTimeout(t);
+    return null;
+  }
 }
 
 export default async function handler(
@@ -36,67 +117,30 @@ export default async function handler(
   const id = String(tmdbId);
   const s = String(season || '1');
   const e = String(episode || '1');
+  const cacheKey = `${id}:${s}:${e}`;
 
-  // Try main API first (moonflix).
-  try {
-    const params = new URLSearchParams({ tmdb: id, s, e });
-    const ac1 = new AbortController();
-    const t1 = setTimeout(() => ac1.abort(), 12000);
-    const resp = await fetch(`${MAIN_API}?${params}`, {
-      headers: { 'User-Agent': 'kessoku-moe/1.0' },
-      signal: ac1.signal,
-    });
-    clearTimeout(t1);
-    if (resp.ok) {
-      const data: MainApiResponse = await resp.json();
-      // eslint-disable-next-line no-underscore-dangle -- upstream API field
-      const baseUrl = (data as Record<string, unknown>)._base as
-        | string
-        | undefined;
-      const url =
-        data?.sources?.find((src) => src?.url)?.url ||
-        (data?.m3u8_path && baseUrl
-          ? new URL(data.m3u8_path, `${baseUrl}/`).href
-          : null);
-      if (data?.available !== false && url) {
-        const quality = data.sources?.find((src) => src?.url)?.quality;
-        return res.json({
-          mode: 'direct',
-          provider: 'moonflix',
-          sources: [
-            { url, quality: quality || 'auto', isM3U8: url.includes('.m3u8') },
-          ],
-        });
-      }
-    }
-  } catch {
-    // Fall through to backup.
+  if (isNegCached(cacheKey)) {
+    res.setHeader('Cache-Control', 'private, max-age=120');
+    return res.json({ mode: 'embed' });
   }
 
-  // Backup API (vidzy).
-  try {
-    const params = new URLSearchParams({ type: 'tv', tmdb: id, s, e });
-    const ac2 = new AbortController();
-    const t2 = setTimeout(() => ac2.abort(), 12000);
-    const resp = await fetch(`${BACKUP_API}?${params}`, {
-      headers: { 'User-Agent': 'kessoku-moe/1.0' },
-      signal: ac2.signal,
+  // Race both APIs in parallel — first hit wins.
+  const [main, backup] = await Promise.all([
+    tryMain(id, s, e),
+    tryBackup(id, s, e),
+  ]);
+
+  const winner = main || backup;
+  if (winner) {
+    res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+    return res.json({
+      mode: 'direct',
+      provider: main ? 'moonflix' : 'vidzy',
+      sources: [winner],
     });
-    clearTimeout(t2);
-    if (resp.ok) {
-      const data: BackupApiResponse = await resp.json();
-      const url = data?.m3u8 || data?.sources?.find((src) => src?.url)?.url;
-      if (data?.available !== false && url) {
-        return res.json({
-          mode: 'direct',
-          provider: 'vidzy',
-          sources: [{ url, quality: 'auto', isM3U8: url.includes('.m3u8') }],
-        });
-      }
-    }
-  } catch {
-    // Both failed.
   }
 
+  negativeCache.set(cacheKey, Date.now() + NEG_TTL);
+  res.setHeader('Cache-Control', 'private, max-age=120');
   return res.json({ mode: 'embed' });
 }
