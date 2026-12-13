@@ -562,7 +562,16 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       // on a stream hls.js can still decode (see nativeFallback below).
       const startHls = () => {
         if (destroyed || !videoRef.current) return;
-        const inst = new Hls({ enableWorker: true });
+        // hls.js picks the first rendition from abrEwmaDefaultEstimate (500 kbps
+        // by default), so a 720p+360p master always opened at 360p and, with
+        // 20 s proxied segments, took minutes to climb. Start the estimate at
+        // 6 Mbps so playback opens at the best rendition (up to 1080p); ABR
+        // still drops down if the measured bandwidth can't keep up.
+        const inst = new Hls({
+          enableWorker: true,
+          abrEwmaDefaultEstimate: 6_000_000,
+          abrEwmaDefaultEstimateMax: 6_000_000,
+        });
         inst.on(Hls.Events.BUFFER_CODECS, (_e, data) => {
           // eslint-disable-next-line no-console
           console.info('[hls] codecs', {
