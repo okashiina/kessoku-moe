@@ -1,0 +1,133 @@
+import type { NextApiRequest, NextApiResponse } from 'next';
+
+// Lightweight proxy for drama video streams. When the upstream CDN blocks
+// direct browser access (CORS / hotlink protection), the frontend routes
+// playback through here. Supports Range requests for seeking in mp4 files
+// and rewrites m3u8 playlist segment URLs back through this proxy.
+
+const ALLOWED_HOSTS = [
+  'macdn.hakunaymatata.com',
+  'cdn2.boomchick.org',
+  'cdn.boomchick.org',
+  'boomchick.org',
+  'hakunaymatata.com',
+];
+
+function isAllowed(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname;
+    return ALLOWED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+function makeProxyUrl(target: string, base: string): string {
+  return `${base}/api/drama/stream?url=${encodeURIComponent(target)}`;
+}
+
+function rewriteM3u8(text: string, baseUrl: string, proxyBase: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
+          const abs = new URL(uri, baseUrl).toString();
+          return `URI="${makeProxyUrl(abs, proxyBase)}"`;
+        });
+      }
+      const abs = new URL(trimmed, baseUrl).toString();
+      return makeProxyUrl(abs, proxyBase);
+    })
+    .join('\n');
+}
+
+export const config = {
+  api: { responseLimit: false },
+};
+
+export default async function handler(
+  req: NextApiRequest,
+  res: NextApiResponse
+) {
+  const { url } = req.query;
+  if (!url || typeof url !== 'string') {
+    res.status(400).json({ error: 'missing url' });
+    return;
+  }
+  if (!isAllowed(url)) {
+    res.status(403).json({ error: 'host not allowed' });
+    return;
+  }
+
+  const headers: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  };
+
+  const { range } = req.headers;
+  if (range) headers.Range = range;
+
+  try {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 30000);
+    const upstream = await fetch(url, { headers, signal: ac.signal });
+    clearTimeout(timer);
+
+    if (!upstream.ok) {
+      res.status(upstream.status).end();
+      return;
+    }
+
+    const ct = upstream.headers.get('content-type') || '';
+    const isM3u8 =
+      ct.includes('mpegurl') ||
+      ct.includes('vnd.apple') ||
+      url.split('?')[0].endsWith('.m3u8');
+
+    [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+    ].forEach((h) => {
+      const v = upstream.headers.get(h);
+      if (v) res.setHeader(h, v);
+    });
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+
+    if (upstream.status === 206) res.status(206);
+
+    if (isM3u8) {
+      const text = await upstream.text();
+      const proto = req.headers['x-forwarded-proto'] || 'https';
+      const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+      const proxyBase = `${proto}://${host}`;
+      const rewritten = rewriteM3u8(text, url, proxyBase);
+      res.setHeader('content-type', 'application/vnd.apple.mpegurl');
+      res.send(rewritten);
+      return;
+    }
+
+    // Pipe binary content (mp4 / ts segments) using Node stream API.
+    if (upstream.body) {
+      const nodeStream = await import('stream');
+      // @ts-expect-error Node 18+ ReadableStream is compatible with Readable.fromWeb
+      const readable = nodeStream.Readable.fromWeb(upstream.body);
+      readable.pipe(res);
+      await new Promise<void>((resolve, reject) => {
+        readable.on('end', resolve);
+        readable.on('error', reject);
+      });
+    } else {
+      res.end();
+    }
+  } catch {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'upstream fetch failed' });
+    }
+  }
+}
