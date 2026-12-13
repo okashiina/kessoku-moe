@@ -39,9 +39,12 @@ const ALLOWED_HOSTS = [
   'googleapis.com',
   // ViewAsian → vidmoly CDN hosts
   'vmpx.online',
+  'vmptp.online',
   'vmeas.cloud',
   'vidmoly.biz',
   'staticmoly.me',
+  // ViewAsian → hglink fallback
+  'hglink.to',
 ];
 
 function isAllowed(rawUrl: string): boolean {

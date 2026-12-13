@@ -36,7 +36,12 @@ async function vaFetch(url: string, referer?: string): Promise<string> {
 async function searchViewAsian(
   query: string
 ): Promise<{ slug: string; title: string }[]> {
-  const sanitized = query.replace(/[\W_]+/g, '+');
+  // Prior logic `query.replace(/[\W_]+/g, '+')` erased Japanese characters
+  // (they're non-word in JS regex) so `original_name` searches like "もうパパ"
+  // collapsed to just "+" and returned nothing. Keep non-ASCII letters intact,
+  // let encodeURIComponent handle them, and only compact ASCII whitespace.
+  const trimmed = query.trim().replace(/[\s_]+/g, ' ');
+  const sanitized = encodeURIComponent(trimmed).replace(/%20/g, '+');
   const html = await vaFetch(`${BASE_URL}/?s=${sanitized}`);
   if (!html) return [];
 
@@ -78,9 +83,14 @@ async function getEpisodeUrl(
   const $ = cheerio.load(html);
   const episodes: { url: string; num: number }[] = [];
 
-  $('a[href*="episode"]').each((_, el) => {
+  // Episode URLs on viewasian.lol come in two shapes:
+  //   .../<slug>-episode-<N>-english-sub/   (newer shows, e.g. Mo Papa 2026)
+  //   .../<slug>-ep-<N>-eng-sub/            (older shows, e.g. Meoto Biyori S1)
+  // The old selector `a[href*="episode"]` missed the `-ep-N-` form entirely,
+  // so Meoto Biyori S1 silently resolved to no-episode-found.
+  $('a[href]').each((_, el) => {
     const href = $(el).attr('href') || '';
-    const epMatch = href.match(/episode-(\d+)/);
+    const epMatch = href.match(/-(?:episode|ep)-(\d+)-(?:english|eng)-sub/i);
     if (epMatch) {
       episodes.push({ url: href, num: parseInt(epMatch[1], 10) });
     }
@@ -227,23 +237,60 @@ async function trySearchResult(
 
 export async function tryViewAsian(
   title: string,
-  _season: number,
-  episode: number
+  season: number,
+  episode: number,
+  altTitles: string[] = []
 ): Promise<ViewAsianResult[] | null> {
-  const searchResults = await searchViewAsian(title);
-  if (searchResults.length === 0) return null;
+  // Search with the canonical title first; fall back to romanisations and the
+  // original Japanese name (TMDB `original_name`) because the English title a
+  // user sees often doesn't match the slug viewasian.lol uses — e.g. Season 2
+  // of Meoto Biyori lives under /drama/a-calm-sea-and-beautiful-days-with-you-season-2-2026/.
+  const queries = [title, ...altTitles]
+    .map((q) => q?.trim() || '')
+    .filter((q, i, arr) => !!q && arr.indexOf(q) === i);
 
-  // Try top 3 results sequentially — stop on first hit.
-  const candidates = searchResults.slice(0, 3);
-  const first = await trySearchResult(candidates[0], episode);
-  if (first) return first;
-  if (candidates[1]) {
-    const second = await trySearchResult(candidates[1], episode);
-    if (second) return second;
-  }
-  if (candidates[2]) {
-    const third = await trySearchResult(candidates[2], episode);
-    if (third) return third;
-  }
-  return null;
+  const searchBatches = await Promise.all(queries.map(searchViewAsian));
+
+  // Round-robin interleave so each query's first result lands in the top
+  // slots. Mou Papa's English TMDB title is "Cut, Dad!..." which returns 25
+  // unrelated items first; the Japanese `original_name` is what actually
+  // finds the show — flat-concat would push mo-papa past the trial budget.
+  const merged: { slug: string; title: string }[] = [];
+  const seen = new Set<string>();
+  const maxLen = Math.max(0, ...searchBatches.map((b) => b.length));
+  Array.from({ length: maxLen }).forEach((_, i) => {
+    searchBatches.forEach((batch) => {
+      const r = batch[i];
+      if (r && !seen.has(r.slug)) {
+        seen.add(r.slug);
+        merged.push(r);
+      }
+    });
+  });
+
+  if (merged.length === 0) return null;
+
+  // Prefer slugs mentioning the requested season ordinal — avoids the S1 page
+  // winning for an S2 lookup, which was the worst Meoto-Biyori miss.
+  const seasonHint = season >= 2 ? `season-${season}` : '';
+  const ordered = [...merged].sort((a, b) => {
+    const aSeason =
+      seasonHint && a.slug.toLowerCase().includes(seasonHint) ? 1 : 0;
+    const bSeason =
+      seasonHint && b.slug.toLowerCase().includes(seasonHint) ? 1 : 0;
+    return bSeason - aSeason;
+  });
+
+  // Sequential walk through the top 6 candidates via async reduce so we stop
+  // the moment one yields sources — avoids wasting requests on the losers.
+  return ordered
+    .slice(0, 6)
+    .reduce<Promise<ViewAsianResult[] | null>>(
+      (prev, candidate) =>
+        prev.then(
+          (acc) =>
+            acc || trySearchResult(candidate, episode).then((r) => r || null)
+        ),
+      Promise.resolve(null)
+    );
 }

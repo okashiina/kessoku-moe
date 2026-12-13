@@ -18,7 +18,6 @@ const negativeCache = new Map<string, number>();
 const NEG_TTL = 30 * 60 * 1000;
 
 // TMDB title cache so we don't re-fetch show details per episode.
-const titleCache = new Map<string, { name: string; ts: number }>();
 const TITLE_TTL = 60 * 60 * 1000;
 
 function isNegCached(key: string): boolean {
@@ -114,14 +113,29 @@ async function tryBackup(
   }
 }
 
-async function getTmdbTitle(tmdbId: string): Promise<string | null> {
-  const cached = titleCache.get(tmdbId);
-  if (cached && Date.now() - cached.ts < TITLE_TTL) return cached.name;
+interface CachedTitle {
+  name: string;
+  altNames: string[];
+  ts: number;
+}
+const titleCacheV2 = new Map<string, CachedTitle>();
+
+async function getTmdbTitles(tmdbId: string): Promise<CachedTitle | null> {
+  const cached = titleCacheV2.get(tmdbId);
+  if (cached && Date.now() - cached.ts < TITLE_TTL) return cached;
   try {
     const show = await getShow(Number(tmdbId));
     const name = show.name || show.original_name;
-    if (name) titleCache.set(tmdbId, { name, ts: Date.now() });
-    return name || null;
+    if (!name) return null;
+    // Keep both English/romanised and native names so title-based scrapers
+    // can try either form against their catalog (viewasian.lol's slug for
+    // Meoto Biyori S2 only matches the English title, never the Japanese).
+    const altNames = [show.original_name, show.name]
+      .filter((n): n is string => !!n && n !== name)
+      .filter((n, i, arr) => arr.indexOf(n) === i);
+    const entry: CachedTitle = { name, altNames, ts: Date.now() };
+    titleCacheV2.set(tmdbId, entry);
+    return entry;
   } catch {
     return null;
   }
@@ -162,12 +176,12 @@ export default async function handler(
 
   // Phase 2: scrape-based providers — search by TMDB title, extract streams.
   // Slower (multiple hops) but covers J/K/C-dramas that moonflix/vidzy miss.
-  const title = await getTmdbTitle(id);
-  if (title) {
+  const titles = await getTmdbTitles(id);
+  if (titles) {
     // Race ViewAsian and DramaCool in parallel — first hit wins.
     const [vaSources, dcSources] = await Promise.all([
-      tryViewAsian(title, Number(s), Number(e)),
-      tryDramaCool(title, Number(s), Number(e)),
+      tryViewAsian(titles.name, Number(s), Number(e), titles.altNames),
+      tryDramaCool(titles.name, Number(s), Number(e)),
     ]);
 
     let scrapeWinner: typeof vaSources = null;
