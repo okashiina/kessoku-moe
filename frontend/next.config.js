@@ -13,7 +13,6 @@ const nextConfig = {
     disableStaticImages: true,
   },
   poweredByHeader: false,
-  turbopack: {},
   experimental: {
     outputStandalone: true,
     outputFileTracingRoot: path.join(__dirname, '../'),
