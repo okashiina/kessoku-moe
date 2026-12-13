@@ -1,3 +1,5 @@
+import { Readable } from 'stream';
+
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 // Lightweight proxy for drama video streams. When the upstream CDN blocks
@@ -146,11 +148,16 @@ export default async function handler(
       return;
     }
 
-    // Pipe binary content (mp4 / ts segments) using Node stream API.
+    // Pipe binary content (mp4 / ts segments). Static import: under Next 12's
+    // webpack, `await import('stream')` yields `{ default }` and Readable is
+    // undefined. Accept a Node Readable too, in case fetch is node-fetch.
     if (upstream.body) {
-      const nodeStream = await import('stream');
-      // @ts-expect-error Node 18+ ReadableStream is compatible with Readable.fromWeb
-      const readable = nodeStream.Readable.fromWeb(upstream.body);
+      const body = upstream.body as unknown as NodeJS.ReadableStream;
+      const readable =
+        typeof body.pipe === 'function'
+          ? body
+          : // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            Readable.fromWeb(upstream.body as any);
       readable.pipe(res);
       await new Promise<void>((resolve, reject) => {
         readable.on('end', resolve);
@@ -159,7 +166,9 @@ export default async function handler(
     } else {
       res.end();
     }
-  } catch {
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[drama/stream] upstream failed', err);
     if (!res.headersSent) {
       res.status(502).json({ error: 'upstream fetch failed' });
     }
