@@ -58,15 +58,12 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({
   try {
     if (q) {
       const data = await searchDrama(q, page);
-      const jpResults = data.results.filter(
-        (s) => s.origin_country?.includes('JP') || s.original_language === 'ja'
-      );
       return {
         props: {
           popular: [],
           recent: [],
           trending: [],
-          searchResults: jpResults,
+          searchResults: data.results,
           query: q,
           page: data.page,
           totalPages: data.total_pages,
