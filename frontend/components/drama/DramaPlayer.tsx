@@ -1,74 +1,172 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import type { DramaVideo } from '@utility/drama';
+import {
+  dramaEmbedProviders,
+  getDramaProvider,
+  rememberDramaProvider,
+  rememberedDramaProvider,
+} from '@utility/dramaEmbedProviders';
+
+const LOAD_TIMEOUT_MS = 11000;
+const PROVIDER_KEY = 'kessoku.drama.provider';
 
 interface Props {
-  title: string;
-  videos: DramaVideo[];
+  tmdbId: number;
+  season: number;
+  episode: number;
 }
 
-/**
- * Official YouTube trailers and clips that TMDB lists for the title.
- * Nothing else is ever embedded here.
- */
-const DramaPlayer: React.FC<Props> = ({ title, videos }) => {
-  const [selected, setSelected] = useState(0);
-  const video = videos[Math.min(selected, videos.length - 1)];
-  if (!video) return null;
+const DramaPlayer = ({ tmdbId, season, episode }: Props) => {
+  const [provider, setProviderState] = useState(() => {
+    if (typeof window === 'undefined') return dramaEmbedProviders[0].id;
+    try {
+      const saved = window.localStorage.getItem(PROVIDER_KEY);
+      if (saved && getDramaProvider(saved).id === saved) return saved;
+    } catch {
+      /* ignore */
+    }
+    return dramaEmbedProviders[0].id;
+  });
+
+  const persistProvider = (id: string) => {
+    setProviderState(id);
+    try {
+      window.localStorage.setItem(PROVIDER_KEY, id);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const userPickedRef = useRef(false);
+  const attemptsRef = useRef(0);
+
+  useEffect(() => {
+    userPickedRef.current = false;
+    const remembered = rememberedDramaProvider(tmdbId);
+    if (remembered && remembered !== provider) persistProvider(remembered);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tmdbId]);
+
+  useEffect(() => {
+    attemptsRef.current = 0;
+  }, [tmdbId, season, episode]);
+
+  const src = getDramaProvider(provider).build(tmdbId, season, episode);
+
+  const [stalled, setStalled] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  const advanceProvider = () => {
+    const idx = dramaEmbedProviders.findIndex((p) => p.id === provider);
+    const next =
+      dramaEmbedProviders[(idx + 1) % dramaEmbedProviders.length] ??
+      dramaEmbedProviders[0];
+    persistProvider(next.id);
+  };
+
+  const pickProvider = (id: string) => {
+    userPickedRef.current = true;
+    attemptsRef.current = 0;
+    setStalled(false);
+    persistProvider(id);
+  };
+
+  const tryAnother = () => {
+    userPickedRef.current = true;
+    setStalled(false);
+    advanceProvider();
+  };
+
+  useEffect(() => {
+    setStalled(false);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      if (
+        !userPickedRef.current &&
+        attemptsRef.current < dramaEmbedProviders.length - 1
+      ) {
+        attemptsRef.current += 1;
+        advanceProvider();
+      } else {
+        setStalled(true);
+      }
+    }, LOAD_TIMEOUT_MS);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
+
+  const handleLoad = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    setStalled(false);
+    rememberDramaProvider(tmdbId, provider);
+  };
 
   return (
     <div className="space-y-2.5">
       <div className="aspect-w-16 aspect-h-9 relative w-full overflow-hidden rounded-2xl bg-canvas-2 shadow-card ring-1 ring-line/40">
         <iframe
-          key={video.key}
-          src={`https://www.youtube-nocookie.com/embed/${video.key}?rel=0`}
-          title={`${title}, ${video.name}`}
+          key={src}
+          src={src}
+          title="Drama video player"
           className="border-0"
           allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
           allowFullScreen
-          referrerPolicy="strict-origin-when-cross-origin"
+          referrerPolicy="no-referrer"
+          onLoad={handleLoad}
         />
+
+        {stalled && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-canvas/80 px-6 text-center backdrop-blur-sm">
+            <p className="max-w-xs text-sm text-muted">
+              <span className="font-semibold text-fg">
+                {getDramaProvider(provider).name}
+              </span>{' '}
+              is slow or blocked. Try another server.
+            </p>
+            <button
+              type="button"
+              onClick={tryAnother}
+              className="rounded-lg bg-aurora px-4 py-2 text-sm font-semibold text-accent-ink shadow-glow transition active:scale-95"
+            >
+              Try another server
+            </button>
+          </div>
+        )}
       </div>
-      {videos.length > 1 && (
-        <div
-          className="flex flex-wrap items-center gap-1.5 text-xs text-faint"
-          role="group"
-          aria-label="Choose a video"
-        >
-          {videos.map((item, index) => {
-            const active = index === selected;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setSelected(index)}
-                aria-pressed={active}
-                className={`inline-flex min-h-[44px] max-w-full items-center gap-2 rounded-full px-3 font-semibold transition [touch-action:manipulation] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${
-                  active
-                    ? 'bg-aurora text-accent-ink shadow-glow'
-                    : 'border border-line/60 text-muted hover:text-fg'
-                }`}
-              >
-                <span className="truncate">{item.name}</span>
-                {item.official && (
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      active
-                        ? 'bg-canvas/20 text-accent-ink'
-                        : 'bg-surface-2 text-accent'
-                    }`}
-                  >
-                    Official
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label="Video server"
+      >
+        <span className="mr-0.5 text-xs font-medium uppercase tracking-wide text-faint">
+          Server
+        </span>
+        {dramaEmbedProviders.map((p) => {
+          const active = p.id === provider;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => pickProvider(p.id)}
+              aria-pressed={active}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition duration-150 active:scale-95 ${
+                active
+                  ? 'bg-aurora text-accent-ink shadow-glow'
+                  : 'border border-line/70 bg-surface text-muted hover:bg-surface-2 hover:text-fg'
+              }`}
+            >
+              {p.name}
+            </button>
+          );
+        })}
+      </div>
+
       <p className="text-xs text-faint">
-        Official clips and trailers, hosted by YouTube. Full episodes are on the
-        services under Where to watch.
+        Not playing? Some servers don&apos;t carry every title. Try another
+        server above.
       </p>
     </div>
   );

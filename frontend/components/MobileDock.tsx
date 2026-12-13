@@ -29,7 +29,8 @@ const MobileDock: React.FC = () => {
     pathname !== '/' &&
     !pathname.startsWith('/watch/') &&
     !pathname.startsWith('/read/') &&
-    pathname !== '/cartoon/[id]';
+    pathname !== '/cartoon/[id]' &&
+    pathname !== '/drama/[id]';
 
   useEffect(() => {
     document.body.dataset.mobileDock = String(visible);
