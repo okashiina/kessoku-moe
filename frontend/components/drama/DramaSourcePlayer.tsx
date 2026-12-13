@@ -50,7 +50,8 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
 
     fetch(
       `/api/drama/sources?tmdbId=${tmdbId}&season=${season}&episode=${episode}`,
-      { signal: controller.signal }
+      // no-store: older responses were cached 10 min with now-dead tokens.
+      { signal: controller.signal, cache: 'no-store' }
     )
       .then((r) => r.json() as Promise<SourceResponse>)
       .then((data) => {

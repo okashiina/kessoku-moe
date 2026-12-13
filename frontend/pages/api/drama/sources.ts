@@ -166,7 +166,8 @@ export default async function handler(
 
   const winner = main || backup;
   if (winner) {
-    res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+    // Signed CDN URLs rotate; a cached copy 403s. Never cache direct hits.
+    res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
       mode: 'direct',
       provider: main ? 'moonflix' : 'vidzy',
@@ -190,7 +191,8 @@ export default async function handler(
     const scrapeProvider = vaSources?.length ? 'viewasian' : 'dramacool';
 
     if (scrapeWinner) {
-      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=600');
+      // Signed CDN URLs rotate; a cached copy 403s. Never cache direct hits.
+      res.setHeader('Cache-Control', 'private, no-store');
       return res.json({
         mode: 'direct',
         provider: scrapeProvider,
