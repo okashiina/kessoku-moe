@@ -73,7 +73,7 @@ const CompanionChat: React.FC<{
   animeId: number;
   episode: number;
   total: number;
-  mediaKind?: 'anime' | 'cartoon';
+  mediaKind?: 'anime' | 'cartoon' | 'drama';
   // 'dock' = the fullscreen right-side panel: fills its container's full height
   // (no card chrome). 'panel' = the windowed right-rail card.
   variant?: 'panel' | 'dock';

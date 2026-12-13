@@ -24,7 +24,7 @@ const CompanionFab: React.FC<{
   animeId: number;
   episode: number;
   total: number;
-  mediaKind?: 'anime' | 'cartoon';
+  mediaKind?: 'anime' | 'cartoon' | 'drama';
 }> = ({ seed, animeId, episode, total, mediaKind }) => {
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);

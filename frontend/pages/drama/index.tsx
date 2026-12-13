@@ -1,385 +1,326 @@
+import { useEffect, useState } from 'react';
+
 import { GetServerSideProps, InferGetServerSidePropsType } from 'next';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
 
+import { SearchIcon } from '@heroicons/react/outline';
 import { NextSeo } from 'next-seo';
 
-import DramaCard from '@components/drama/DramaCard';
-import DramaRow from '@components/drama/DramaRow';
-import DramaStatePanel, { DramaState } from '@components/drama/DramaStatePanel';
-import TmdbAttribution from '@components/drama/TmdbAttribution';
 import Footer from '@components/Footer';
 import Header from '@components/Header';
-import FeaturedBanner from '@components/home/FeaturedBanner';
-import SectionHeading from '@components/home/SectionHeading';
-import styles from '@styles/Home.module.css';
 import {
-  airingDramas,
-  discoverDramas,
-  DramaGenre,
-  DramaSummary,
-  DramaUnavailableError,
-  getDramaGenres,
-  isDramaConfigured,
-  searchDramas,
-  topRatedDramas,
-  trendingDramas,
-} from '@utility/drama';
+  discoverJDrama,
+  getPopularJDrama,
+  getRecentJDrama,
+  hasTmdbKey,
+  img,
+  searchDrama,
+  TmdbShow,
+} from '@utility/tmdb';
 
 interface Props {
-  state: DramaState | null;
-  browse: boolean;
+  popular: TmdbShow[];
+  recent: TmdbShow[];
+  trending: TmdbShow[];
+  searchResults: TmdbShow[];
   query: string;
-  genreId: number | null;
   page: number;
   totalPages: number;
-  shows: DramaSummary[];
-  spotlights: DramaSummary[];
-  airing: DramaSummary[];
-  trending: DramaSummary[];
-  topRated: DramaSummary[];
-  genres: DramaGenre[];
+  unavailable: boolean;
 }
 
-const EMPTY: Props = {
-  state: null,
-  browse: false,
-  query: '',
-  genreId: null,
-  page: 1,
-  totalPages: 1,
-  shows: [],
-  spotlights: [],
-  airing: [],
-  trending: [],
-  topRated: [],
-  genres: [],
-};
-
-const isUnavailable = (error: unknown): boolean =>
-  error instanceof DramaUnavailableError ||
-  (error as Error | undefined)?.name === 'DramaUnavailableError';
-
 export const getServerSideProps: GetServerSideProps<Props> = async ({
-  query,
+  query: params,
 }) => {
-  const q = typeof query.q === 'string' ? query.q.trim().slice(0, 80) : '';
-  const rawGenre = typeof query.genre === 'string' ? Number(query.genre) : NaN;
-  const genreId =
-    Number.isSafeInteger(rawGenre) && rawGenre > 0 ? rawGenre : null;
-  const rawPage = typeof query.page === 'string' ? Number(query.page) : NaN;
-  const page =
-    !q && Number.isSafeInteger(rawPage) && rawPage > 0
-      ? Math.min(rawPage, 500)
-      : 1;
-  const browse =
-    query.view === 'browse' || Boolean(q) || genreId !== null || page > 1;
-  const base: Props = { ...EMPTY, browse, query: q, genreId, page };
-
-  if (!isDramaConfigured()) {
-    return { props: { ...base, state: 'unconfigured' } };
+  if (!hasTmdbKey()) {
+    return {
+      props: {
+        popular: [],
+        recent: [],
+        trending: [],
+        searchResults: [],
+        query: '',
+        page: 1,
+        totalPages: 1,
+        unavailable: true,
+      },
+    };
   }
 
+  const q = typeof params.q === 'string' ? params.q.trim().slice(0, 80) : '';
+  const requestedPage = Number(params.page);
+  const page =
+    Number.isSafeInteger(requestedPage) && requestedPage > 0
+      ? Math.min(requestedPage, 500)
+      : 1;
+
   try {
-    if (browse) {
-      const [result, genres] = await Promise.all([
-        q
-          ? searchDramas(q).then((shows) => ({
-              shows,
-              page: 1,
-              totalPages: 1,
-            }))
-          : discoverDramas(page, genreId ?? undefined),
-        getDramaGenres().catch(() => [] as DramaGenre[]),
-      ]);
+    if (q) {
+      const data = await searchDrama(q, page);
+      const jpResults = data.results.filter(
+        (s) => s.origin_country?.includes('JP') || s.original_language === 'ja'
+      );
       return {
         props: {
-          ...base,
-          shows: result.shows,
-          page: result.page,
-          totalPages: result.totalPages,
-          genres,
+          popular: [],
+          recent: [],
+          trending: [],
+          searchResults: jpResults,
+          query: q,
+          page: data.page,
+          totalPages: data.total_pages,
+          unavailable: false,
         },
       };
     }
 
-    // One failing row must not take the page down, so settle them separately.
-    const results = await Promise.allSettled([
-      trendingDramas(),
-      airingDramas(),
-      topRatedDramas(),
-      getDramaGenres(),
+    const [popularData, recentData, trendingData] = await Promise.all([
+      getPopularJDrama(),
+      getRecentJDrama(),
+      discoverJDrama(),
     ]);
-    const failures = results.filter(
-      (result): result is PromiseRejectedResult => result.status === 'rejected'
-    );
-    if (failures.some((failure) => isUnavailable(failure.reason))) {
-      return { props: { ...base, state: 'unconfigured' } };
-    }
-    if (failures.length === results.length) {
-      return { props: { ...base, state: 'unavailable' } };
-    }
-    const [trending, airing, topRated, genres] = results.map((result) =>
-      result.status === 'fulfilled' ? result.value : []
-    ) as [DramaSummary[], DramaSummary[], DramaSummary[], DramaGenre[]];
-    const seen = new Set<number>();
-    const spotlights = [...trending, ...airing, ...topRated]
-      .filter((show) => {
-        if (!show.backdrop || seen.has(show.id)) return false;
-        seen.add(show.id);
-        return true;
-      })
-      .slice(0, 5);
-    return {
-      props: { ...base, trending, airing, topRated, genres, spotlights },
-    };
-  } catch (error) {
+
     return {
       props: {
-        ...base,
-        state: isUnavailable(error) ? 'unconfigured' : 'unavailable',
+        popular: popularData.results.slice(0, 10),
+        recent: recentData.results.slice(0, 10),
+        trending: trendingData.results.slice(0, 20),
+        searchResults: [],
+        query: '',
+        page: 1,
+        totalPages: 1,
+        unavailable: false,
+      },
+    };
+  } catch {
+    return {
+      props: {
+        popular: [],
+        recent: [],
+        trending: [],
+        searchResults: [],
+        query: q || '',
+        page: 1,
+        totalPages: 1,
+        unavailable: true,
       },
     };
   }
 };
 
-const summarize = (text: string): string => {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return 'Cast, episode guide and where to watch.';
-  return clean.length > 220 ? `${clean.slice(0, 220).trimEnd()}…` : clean;
-};
+const ShowCard = ({ show }: { show: TmdbShow }) => (
+  <Link href={`/drama/${show.id}`} passHref>
+    <a className="group min-w-0 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+      <div className="aspect-w-2 aspect-h-3 relative overflow-hidden rounded-xl bg-surface-2">
+        <div>
+          <span className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#3a2940] via-[#26202c] to-[#17141c] p-5 text-center font-display text-lg font-bold leading-tight text-fg/70">
+            {show.name}
+          </span>
+          {show.poster_path && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={img(show.poster_path, 'w342')}
+              alt=""
+              loading="lazy"
+              className="relative z-10 h-full w-full object-cover transition duration-300 group-hover:scale-105"
+            />
+          )}
+          {show.vote_average > 0 && (
+            <span className="absolute right-2 top-2 z-20 rounded-lg bg-canvas/70 px-1.5 py-0.5 text-xs font-bold text-accent backdrop-blur-sm">
+              {show.vote_average.toFixed(1)}
+            </span>
+          )}
+        </div>
+      </div>
+      <h3 className="mt-3 truncate text-sm font-semibold group-hover:text-accent">
+        {show.name}
+      </h3>
+      <p className="mt-0.5 text-xs text-muted">
+        {show.first_air_date?.slice(0, 4) || 'TBA'}
+        {show.original_language === 'ja' ? ' · Japanese' : ''}
+      </p>
+    </a>
+  </Link>
+);
 
-const metaFor = (show: DramaSummary): string =>
-  [
-    show.originalName !== show.name ? show.originalName : null,
-    show.year,
-    show.rating ? `${show.rating}/10` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
-const GenreChips: React.FC<{
-  genres: DramaGenre[];
-  activeId: number | null;
-}> = ({ genres, activeId }) => (
-  <div className={styles.genreChips}>
-    {genres.map((genre) => (
-      <Link key={genre.id} href={`/drama?genre=${genre.id}`} passHref>
-        <a
-          aria-current={genre.id === activeId ? 'true' : undefined}
-          className={`inline-flex min-h-[44px] items-center rounded-[5px] border px-3.5 py-2 text-[13px] transition [touch-action:manipulation] hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${
-            genre.id === activeId
-              ? 'border-accent text-fg'
-              : 'border-[#5a495f] text-[#c9bdc8]'
-          }`}
-        >
-          {genre.name}
+const SectionHeading = ({
+  children,
+  href,
+}: {
+  children: React.ReactNode;
+  href?: string;
+}) => (
+  <div className="mb-4 flex items-end justify-between gap-3">
+    <h2 className="font-display text-xl font-bold tracking-tight text-fg">
+      {children}
+    </h2>
+    {href && (
+      <Link href={href} passHref>
+        <a className="shrink-0 text-sm font-semibold text-accent hover:underline">
+          See all
         </a>
       </Link>
-    ))}
+    )}
   </div>
 );
 
-const SearchForm: React.FC<{ query: string }> = ({ query }) => (
-  <form
-    action="/drama"
-    method="get"
-    role="search"
-    className="flex w-full max-w-xl gap-2"
-  >
-    <label htmlFor="drama-search" className="sr-only">
-      Search J-dramas
-    </label>
-    <input
-      id="drama-search"
-      name="q"
-      type="search"
-      defaultValue={query}
-      maxLength={80}
-      placeholder="Search by title"
-      autoComplete="off"
-      className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-line bg-surface px-4 text-base text-fg placeholder:text-faint focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-    />
-    <button
-      type="submit"
-      className="min-h-[44px] shrink-0 rounded-lg bg-accent px-5 text-sm font-bold text-accent-ink transition [touch-action:manipulation] hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-    >
-      Search
-    </button>
-  </form>
-);
-
 const DramaIndex = ({
-  state,
-  browse,
+  popular,
+  recent,
+  trending,
+  searchResults,
   query,
-  genreId,
   page,
   totalPages,
-  shows,
-  spotlights,
-  airing,
-  trending,
-  topRated,
-  genres,
+  unavailable,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
-  const seo = (
-    <NextSeo
-      title="J-drama | kessoku moe"
-      description="Japanese live-action dramas with cast, episode guides and where to watch."
-    />
-  );
+  const router = useRouter();
+  const [searchInput, setSearchInput] = useState(query);
+  const isSearch = Boolean(query);
 
-  if (state) {
-    return (
-      <div className="min-h-screen bg-canvas text-fg">
-        {seo}
-        <Header />
-        <main className="mx-auto max-w-screen-2xl px-4 pb-20 pt-7 sm:px-6 lg:px-8">
-          <DramaStatePanel state={state} retryHref="/drama" />
-          <TmdbAttribution className="mt-12 text-center text-xs text-faint" />
-        </main>
-        <Footer />
-      </div>
-    );
-  }
-
-  const genreName = genres.find((genre) => genre.id === genreId)?.name;
-  const hasSpotlight = !browse && spotlights.length > 0;
-  const hasRows =
-    airing.length > 0 || trending.length > 0 || topRated.length > 0;
-  const catalogTitle = genreName ? `${genreName} dramas` : 'Browse J-dramas';
-  const browseHref = (targetPage: number) => {
-    const params = new URLSearchParams({ view: 'browse' });
-    if (genreId !== null) params.set('genre', String(genreId));
-    if (targetPage > 1) params.set('page', String(targetPage));
-    return `/drama?${params.toString()}`;
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchInput.trim();
+    if (trimmed) {
+      router.push(`/drama?q=${encodeURIComponent(trimmed)}`);
+    }
   };
 
-  let heading = 'J-drama';
-  if (browse) heading = query ? `Results for “${query}”` : catalogTitle;
+  useEffect(() => {
+    setSearchInput(query);
+  }, [query]);
 
-  const intro = (
-    <div className="max-w-2xl">
-      {!hasSpotlight && (
-        <h1 className="font-display text-3xl font-extrabold tracking-tight text-fg [overflow-wrap:anywhere]">
-          {heading}
-        </h1>
-      )}
-      {!browse && (
-        <p className="mb-4 mt-2 max-w-prose text-sm leading-relaxed text-muted">
-          Live-action Japanese dramas with cast, episode guides and official
-          trailers. Full episodes play on the services we point you to.
-        </p>
-      )}
-      <div className={browse ? 'mt-4' : ''}>
-        <SearchForm query={query} />
-      </div>
-    </div>
-  );
-
-  let results = (
-    <p className="text-muted">
-      {query
-        ? 'No J-drama matches that search. Try another title.'
-        : 'Nothing on stage here yet. Try another genre.'}
-    </p>
-  );
-  if (shows.length > 0) {
-    results = (
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:gap-6">
-        {shows.map((show) => (
-          <DramaCard key={show.id} show={show} />
-        ))}
-      </div>
-    );
-  }
+  // Hero spotlight — the highest-rated popular drama with a backdrop
+  const hero = popular.find((s) => s.backdrop_path) || trending[0];
 
   return (
     <div className="min-h-screen bg-canvas text-fg">
-      {seo}
+      <NextSeo
+        title="J-Drama | kessoku moe"
+        description="Stream Japanese drama series free on kessoku moe. Browse popular, trending, and new J-drama."
+      />
       <Header />
+
+      {/* Hero */}
+      {!isSearch && hero && (
+        <div className="relative -mt-16 overflow-hidden pt-16">
+          <div
+            className="absolute inset-0 bg-cover bg-center"
+            style={{
+              backgroundImage: `url(${img(hero.backdrop_path, 'w1280')})`,
+            }}
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/70 to-canvas/30" />
+          <div className="relative mx-auto flex max-w-screen-2xl flex-col items-start justify-end px-4 pb-10 pt-32 sm:px-6 sm:pb-14 sm:pt-40 lg:px-8">
+            <span className="mb-2 rounded-full bg-accent/20 px-3 py-1 text-xs font-bold uppercase tracking-wider text-accent backdrop-blur-sm">
+              J-Drama
+            </span>
+            <h1 className="max-w-2xl font-display text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl lg:text-5xl">
+              {hero.name}
+            </h1>
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-fg/80 line-clamp-3">
+              {hero.overview}
+            </p>
+            <Link href={`/drama/${hero.id}`} passHref>
+              <a className="mt-5 inline-flex min-h-[44px] items-center rounded-xl bg-accent px-6 py-3 text-sm font-bold text-accent-ink shadow-glow transition hover:opacity-90 active:scale-95">
+                Watch now
+              </a>
+            </Link>
+          </div>
+        </div>
+      )}
+
       <main className="mx-auto max-w-screen-2xl px-4 pb-20 pt-7 sm:px-6 lg:px-8">
-        {hasSpotlight && (
-          <>
-            <FeaturedBanner
-              label="J-drama spotlight"
-              ctaLabel="See this drama"
-              items={spotlights.map((show) => ({
-                id: show.id,
-                title: show.name,
-                cover: show.poster ?? undefined,
-                backdrop: show.backdrop ?? undefined,
-                summary: summarize(show.overview),
-                meta: metaFor(show),
-                href: `/drama/${show.id}`,
-              }))}
+        {/* Search bar */}
+        <form onSubmit={handleSearch} className="mb-8 flex items-center gap-2">
+          <div className="relative flex-1">
+            <SearchIcon className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-faint" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search J-drama..."
+              className="h-12 w-full rounded-xl border border-line/60 bg-surface pl-10 pr-4 text-sm text-fg placeholder-faint outline-none transition focus:border-accent focus:ring-1 focus:ring-accent"
             />
-            <div className="mt-8">{intro}</div>
-          </>
-        )}
-        {!hasSpotlight && <div className="mt-4">{intro}</div>}
+          </div>
+          <button
+            type="submit"
+            className="inline-flex h-12 shrink-0 items-center rounded-xl bg-accent px-5 text-sm font-bold text-accent-ink transition hover:opacity-90 active:scale-95"
+          >
+            Search
+          </button>
+          {isSearch && (
+            <Link href="/drama" passHref>
+              <a className="inline-flex h-12 shrink-0 items-center px-3 text-sm font-semibold text-accent">
+                Clear
+              </a>
+            </Link>
+          )}
+        </form>
 
-        {!browse && (
-          <>
-            <DramaRow title="Airing this week" shows={airing} />
-            <DramaRow title="Trending" shows={trending} />
-            <DramaRow title="Highest rated" shows={topRated} />
-            {!hasRows && (
-              <p className="mt-10 text-muted">
-                Nothing on stage right now. Try a search or a genre.
-              </p>
-            )}
-            {genres.length > 0 && (
-              <section className={styles.section}>
-                <SectionHeading title="Browse by genre" />
-                <GenreChips genres={genres} activeId={null} />
-              </section>
-            )}
-          </>
+        {unavailable && (
+          <div className="rounded-xl border border-line/50 bg-surface/40 p-6 text-center">
+            <p className="text-muted">
+              Drama catalog unavailable.{' '}
+              {!hasTmdbKey ? (
+                <span className="text-fg">
+                  Set the <code className="text-accent">TMDB_API_KEY</code>{' '}
+                  environment variable to enable J-drama browsing.
+                </span>
+              ) : (
+                'Please try again later.'
+              )}
+            </p>
+          </div>
         )}
 
-        {browse && (
+        {/* Search results */}
+        {isSearch && !unavailable && (
           <>
-            <div
-              id="drama-catalog"
-              className="mb-6 mt-10 flex scroll-mt-28 flex-wrap items-end justify-between gap-3"
-            >
-              <p className="min-w-0 flex-1 text-sm text-muted">
-                {query
-                  ? `${shows.length} ${
-                      shows.length === 1 ? 'drama' : 'dramas'
-                    } found`
-                  : `Page ${page} of ${totalPages}`}
+            <h1 className="mb-6 font-display text-2xl font-bold">
+              Results for &ldquo;{query}&rdquo;
+            </h1>
+            {searchResults.length === 0 ? (
+              <p className="text-muted">
+                No matching J-drama. Try another title.
               </p>
-              <Link href="/drama" passHref>
-                <a className="inline-flex min-h-[44px] shrink-0 items-center px-2 text-sm font-semibold text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
-                  Back to featured
-                </a>
-              </Link>
-            </div>
-            {genres.length > 0 && !query && (
-              <div className="mb-6">
-                <GenreChips genres={genres} activeId={genreId} />
+            ) : (
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:gap-6">
+                {searchResults.map((show) => (
+                  <ShowCard key={show.id} show={show} />
+                ))}
               </div>
             )}
-            {results}
-            {!query && (page > 1 || page < totalPages) && (
+            {totalPages > 1 && (
               <nav
-                aria-label="J-drama catalog pages"
+                aria-label="Search pages"
                 className="mt-10 flex items-center justify-center gap-3"
               >
                 {page > 1 && (
-                  <Link href={browseHref(page - 1)} passHref>
-                    <a className="inline-flex min-h-[44px] items-center rounded-lg border border-line px-5 py-3 text-sm font-bold text-fg hover:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+                  <Link
+                    href={`/drama?q=${encodeURIComponent(query)}&page=${
+                      page - 1
+                    }`}
+                    passHref
+                  >
+                    <a className="min-h-[44px] rounded-lg border border-line px-5 py-3 text-sm font-bold text-fg hover:border-accent">
                       Previous
                     </a>
                   </Link>
                 )}
-                <span className="px-2 text-sm text-muted">Page {page}</span>
+                <span className="px-2 text-sm text-muted">
+                  Page {page} of {totalPages}
+                </span>
                 {page < totalPages && (
-                  <Link href={browseHref(page + 1)} passHref>
-                    <a className="inline-flex min-h-[44px] items-center rounded-lg bg-accent px-5 py-3 text-sm font-bold text-accent-ink hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-                      More dramas
+                  <Link
+                    href={`/drama?q=${encodeURIComponent(query)}&page=${
+                      page + 1
+                    }`}
+                    passHref
+                  >
+                    <a className="min-h-[44px] rounded-lg bg-accent px-5 py-3 text-sm font-bold text-canvas hover:opacity-90">
+                      Next
                     </a>
                   </Link>
                 )}
@@ -388,7 +329,57 @@ const DramaIndex = ({
           </>
         )}
 
-        <TmdbAttribution />
+        {/* Landing sections */}
+        {!isSearch && !unavailable && (
+          <>
+            {popular.length > 0 && (
+              <section className="mt-6">
+                <SectionHeading>Top Rated</SectionHeading>
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:gap-6">
+                  {popular.map((show) => (
+                    <ShowCard key={show.id} show={show} />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {recent.length > 0 && (
+              <section className="mt-12">
+                <SectionHeading>New Releases</SectionHeading>
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:gap-6">
+                  {recent.map((show) => (
+                    <ShowCard key={show.id} show={show} />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {trending.length > 0 && (
+              <section className="mt-12">
+                <SectionHeading>Trending This Week</SectionHeading>
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:gap-6">
+                  {trending.map((show) => (
+                    <ShowCard key={show.id} show={show} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+
+        <p className="mt-12 text-xs text-muted">
+          Metadata and artwork from{' '}
+          <a
+            className="underline"
+            href="https://www.themoviedb.org/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            TMDB
+          </a>
+          . This product uses the TMDB API but is not endorsed or certified by
+          TMDB.
+        </p>
       </main>
       <Footer />
     </div>

@@ -1,47 +1,26 @@
-import { GetServerSideProps, InferGetServerSidePropsType } from 'next';
-import Link from 'next/link';
+import { useEffect, useState } from 'react';
 
+import { GetServerSideProps, InferGetServerSidePropsType } from 'next';
+
+import { SparklesIcon } from '@heroicons/react/outline';
 import { NextSeo } from 'next-seo';
 
 import DramaPlayer from '@components/drama/DramaPlayer';
-import DramaStatePanel, { DramaState } from '@components/drama/DramaStatePanel';
-import TmdbAttribution from '@components/drama/TmdbAttribution';
-import WhereToWatch from '@components/drama/WhereToWatch';
-import Footer from '@components/Footer';
 import Header from '@components/Header';
-import {
-  DramaDetail,
-  DramaEpisode,
-  DramaNotFoundError,
-  DramaSummary,
-  DramaUnavailableError,
-  getDrama,
-  getDramaSeason,
-  getSimilarDramas,
-  isDramaConfigured,
-} from '@utility/drama';
+import CompanionChat, {
+  type CompanionSeed,
+} from '@components/watch/CompanionChat';
+import CompanionFab from '@components/watch/CompanionFab';
+import { getDramaProgress, saveDramaProgress } from '@utility/dramaProgress';
+import { getSeason, getShow, img, TmdbEpisode, TmdbShow } from '@utility/tmdb';
 
 interface Props {
-  state: DramaState | null;
-  detail: DramaDetail | null;
-  season: number | null;
-  episodes: DramaEpisode[];
-  episodesFailed: boolean;
-  similar: DramaSummary[];
+  show: TmdbShow;
+  episodes: TmdbEpisode[];
+  initialSeason: number;
+  initialEpisode: number;
+  resumeSaved: boolean;
 }
-
-const EMPTY: Props = {
-  state: null,
-  detail: null,
-  season: null,
-  episodes: [],
-  episodesFailed: false,
-  similar: [],
-};
-
-const isUnavailable = (error: unknown): boolean =>
-  error instanceof DramaUnavailableError ||
-  (error as Error | undefined)?.name === 'DramaUnavailableError';
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({
   params,
@@ -49,395 +28,447 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({
 }) => {
   const id = Number(params?.id);
   if (!Number.isSafeInteger(id) || id < 1) return { notFound: true };
-  if (!isDramaConfigured()) {
-    return { props: { ...EMPTY, state: 'unconfigured' } };
-  }
+
   try {
-    const detail = await getDrama(id);
-    if (!detail) return { notFound: true };
-    const requested = Number(query.season);
-    const season =
-      detail.seasons.find((item) => item.number === requested)?.number ??
-      detail.seasons[0]?.number ??
-      null;
-    const [episodeResult, similarResult] = await Promise.allSettled([
-      season === null ? Promise.resolve([]) : getDramaSeason(id, season),
-      getSimilarDramas(id),
-    ]);
-    return {
-      props: {
-        ...EMPTY,
-        detail,
-        season,
-        episodes:
-          episodeResult.status === 'fulfilled' ? episodeResult.value : [],
-        episodesFailed: episodeResult.status === 'rejected',
-        similar:
-          similarResult.status === 'fulfilled' ? similarResult.value : [],
-      },
-    };
-  } catch (error) {
-    // getDrama already maps a TMDB 404 to null; this catches a 404 from a
-    // follow-up call (e.g. a season that vanished).
-    if (error instanceof DramaNotFoundError) {
-      return { notFound: true };
-    }
-    return {
-      props: {
-        ...EMPTY,
-        state: isUnavailable(error) ? 'unconfigured' : 'unavailable',
-      },
-    };
-  }
-};
+    const show = await getShow(id);
+    if (!show || !show.id) return { notFound: true };
 
-const formatDate = (iso: string | null): string | null => {
-  if (!iso) return null;
-  const date = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleDateString('en-US', {
-    timeZone: 'UTC',
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-};
+    const requestedSeason = Number(query.season);
+    const requestedEpisode = Number(query.episode);
 
-const focusRing =
-  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent';
-
-const DramaDetailPage = ({
-  state,
-  detail,
-  season,
-  episodes,
-  episodesFailed,
-  similar,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
-  if (state || !detail) {
-    return (
-      <>
-        <NextSeo title="J-drama | kessoku moe" />
-        <Header />
-        <main className="mx-auto w-full max-w-[1440px] px-[5%] pb-20 pt-[30px] sm:pt-[42px]">
-          <DramaStatePanel state={state || 'unavailable'} retryHref="/drama" />
-          <TmdbAttribution className="mt-12 text-center text-xs text-faint" />
-        </main>
-        <Footer />
-      </>
+    // Find real seasons (skip specials = season 0 unless it's the only one).
+    const realSeasons = (show.seasons || []).filter(
+      (s) => s.season_number > 0 && s.episode_count > 0
     );
-  }
+    const firstSeason = realSeasons[0]?.season_number || 1;
 
-  const meta = [
-    detail.year,
-    detail.networks.slice(0, 2).join(' / ') || null,
-    detail.rating ? `${detail.rating}/10` : null,
-    detail.status || null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const facts = [
-    detail.numberOfEpisodes ? `${detail.numberOfEpisodes} episodes` : null,
-    detail.episodeRuntime ? `${detail.episodeRuntime} min each` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const hasVideos = detail.videos.length > 0;
+    const targetSeason =
+      Number.isSafeInteger(requestedSeason) && requestedSeason > 0
+        ? requestedSeason
+        : firstSeason;
+
+    let seasonData;
+    try {
+      seasonData = await getSeason(id, targetSeason);
+    } catch {
+      seasonData = { episodes: [] };
+    }
+
+    const targetEpisode =
+      Number.isSafeInteger(requestedEpisode) && requestedEpisode > 0
+        ? requestedEpisode
+        : seasonData.episodes?.[0]?.episode_number || 1;
+
+    return {
+      props: {
+        show,
+        episodes: seasonData.episodes || [],
+        initialSeason: targetSeason,
+        initialEpisode: targetEpisode,
+        resumeSaved: query.season === undefined && query.episode === undefined,
+      },
+    };
+  } catch {
+    return { notFound: true };
+  }
+};
+
+const DramaWatch = ({
+  show,
+  episodes: initialEpisodes,
+  initialSeason,
+  initialEpisode,
+  resumeSaved,
+}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+  const [season, setSeason] = useState(initialSeason);
+  const [episode, setEpisode] = useState(initialEpisode);
+  const [episodes, setEpisodes] = useState(initialEpisodes);
+  const [loadingSeason, setLoadingSeason] = useState(false);
+  const [historyReady, setHistoryReady] = useState(false);
+
+  const [asideTab, setAsideTab] = useState<'info' | 'companion'>('info');
+
+  // Resume from saved progress on mount.
+  useEffect(() => {
+    if (!resumeSaved) {
+      setHistoryReady(true);
+      return;
+    }
+    const saved = getDramaProgress(show.id);
+    if (saved) {
+      setSeason(saved.season);
+      setEpisode(saved.episode);
+    }
+    setHistoryReady(true);
+  }, [resumeSaved, show.id]);
+
+  // Save progress on episode change.
+  useEffect(() => {
+    if (historyReady) saveDramaProgress(show.id, season, episode);
+  }, [historyReady, show.id, season, episode]);
+
+  // Fetch episodes when season changes client-side (after initial SSR load).
+  const changeSeason = async (newSeason: number) => {
+    setSeason(newSeason);
+    setLoadingSeason(true);
+    try {
+      const res = await fetch(
+        `/api/drama/season?showId=${show.id}&season=${newSeason}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setEpisodes(data.episodes || []);
+        setEpisode(data.episodes?.[0]?.episode_number || 1);
+      }
+    } catch {
+      // Keep existing episodes on failure.
+    } finally {
+      setLoadingSeason(false);
+    }
+  };
+
+  const realSeasons = (show.seasons || []).filter(
+    (s) => s.season_number > 0 && s.episode_count > 0
+  );
+
+  const currentEpisode = episodes.find((ep) => ep.episode_number === episode);
+
+  const description = show.overview || '';
+  const shortDescription =
+    description.length > 500
+      ? `${description.slice(0, 500).trimEnd()}...`
+      : description;
+
+  const seed: CompanionSeed = {
+    title: show.name,
+    synopsis: shortDescription,
+    genres: show.genres?.map((g) => g.name) || [],
+    format: `J-Drama · season ${season}`,
+    year: Number(show.first_air_date?.slice(0, 4)) || undefined,
+    roster: (show.credits?.cast || []).slice(0, 12).map((c) => ({
+      name: c.name,
+      role: c.character || undefined,
+    })),
+  };
+
+  const tabClass = (active: boolean) =>
+    `inline-flex min-h-[44px] items-center gap-2 rounded-[5px] px-[17px] py-[10px] text-sm font-bold transition duration-200 [touch-action:manipulation] ${
+      active
+        ? 'bg-accent text-accent-ink'
+        : 'text-[#bfb2c1] hover:bg-[#332735] hover:text-fg'
+    }`;
+
+  const networkName =
+    show.networks?.[0]?.name ||
+    (show.original_language === 'ja' ? 'Japanese TV' : '');
 
   return (
     <>
       <NextSeo
-        title={`${detail.name} | kessoku moe`}
-        description={detail.overview.slice(0, 160)}
+        title={`${show.name} | S${season}E${episode} | kessoku moe`}
+        description={shortDescription.slice(0, 160)}
+        openGraph={{
+          images: show.backdrop_path
+            ? [
+                {
+                  url: img(show.backdrop_path, 'w1280'),
+                  alt: `${show.name} backdrop`,
+                },
+              ]
+            : [],
+        }}
       />
       <Header />
+
       <main className="mx-auto w-full max-w-[1440px] px-[5%] pb-20 pt-[30px] sm:pt-[42px]">
         <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-8">
           <div className="min-w-0">
-            {hasVideos ? (
-              <DramaPlayer
-                key={detail.id}
-                title={detail.name}
-                videos={detail.videos}
-              />
-            ) : (
-              <div className="aspect-w-16 aspect-h-9 w-full overflow-hidden rounded-2xl bg-canvas-2 shadow-card ring-1 ring-line/40">
-                <div className="relative flex items-center justify-center bg-gradient-to-br from-[#3a2940] via-[#26202c] to-[#17141c]">
-                  {detail.backdrop && (
-                    // eslint-disable-next-line @next/next/no-img-element -- TMDB serves pre-sized backdrop images.
-                    <img
-                      src={detail.backdrop}
-                      alt=""
-                      className="absolute inset-0 h-full w-full object-cover opacity-50"
-                    />
-                  )}
-                  <p className="relative z-10 max-w-xs px-6 text-center text-sm text-fg">
-                    No official trailer is listed for this title yet.
-                  </p>
-                </div>
+            <DramaPlayer tmdbId={show.id} season={season} episode={episode} />
+
+            <div className="mt-5">
+              <p className="text-xs font-bold uppercase tracking-[0.2em] text-faint">
+                Season {season} · Episode {episode}
+                {currentEpisode?.name ? ` · ${currentEpisode.name}` : ''}
+              </p>
+              <h1 className="mt-1 font-display text-2xl font-extrabold leading-tight tracking-tight text-fg sm:text-3xl">
+                {show.name}
+              </h1>
+              {show.original_name !== show.name && (
+                <p className="mt-1 text-sm text-muted">{show.original_name}</p>
+              )}
+              <p className="mt-2 text-sm text-muted">
+                {show.first_air_date?.slice(0, 4) || 'TBA'}
+                {networkName ? ` · ${networkName}` : ''}
+                {show.vote_average
+                  ? ` · ${show.vote_average.toFixed(1)}/10`
+                  : ''}
+                {show.status ? ` · ${show.status}` : ''}
+              </p>
+            </div>
+
+            {show.genres && show.genres.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {show.genres.map((genre) => (
+                  <span
+                    key={genre.id}
+                    className="rounded-full border border-line/70 bg-surface px-3 py-1 text-xs font-medium text-muted"
+                  >
+                    {genre.name}
+                  </span>
+                ))}
               </div>
             )}
 
-            <div className="mt-5 flex gap-4 sm:gap-5">
-              <div className="aspect-w-2 aspect-h-3 relative hidden w-28 shrink-0 self-start overflow-hidden rounded-xl bg-surface-2 sm:block sm:w-32">
-                <div>
-                  <span className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#3a2940] via-[#26202c] to-[#17141c] p-3 text-center font-display text-sm font-bold leading-tight text-fg/70 [overflow-wrap:anywhere]">
-                    {detail.name}
-                  </span>
-                  {detail.poster && (
-                    // eslint-disable-next-line @next/next/no-img-element -- TMDB serves pre-sized poster images.
-                    <img
-                      src={detail.poster}
-                      alt=""
-                      className="relative z-10 h-full w-full object-cover"
-                    />
-                  )}
-                </div>
-              </div>
-              <div className="min-w-0 flex-1">
-                <h1 className="font-display text-2xl font-extrabold leading-tight tracking-tight text-fg [overflow-wrap:anywhere] sm:text-3xl">
-                  {detail.name}
-                </h1>
-                {detail.originalName !== detail.name && (
-                  <p lang="ja" className="mt-1 text-sm text-muted">
-                    {detail.originalName}
-                  </p>
-                )}
-                {meta && <p className="mt-2 text-sm text-muted">{meta}</p>}
-                {facts && <p className="mt-1 text-sm text-faint">{facts}</p>}
-                {detail.genres.length > 0 && (
-                  <ul className="mt-3 flex flex-wrap gap-2">
-                    {detail.genres.map((genre) => (
-                      <li key={genre.id}>
-                        <Link href={`/drama?genre=${genre.id}`} passHref>
-                          <a
-                            className={`inline-flex min-h-[44px] items-center rounded-[5px] border border-[#5a495f] px-3.5 py-2 text-[13px] text-[#c9bdc8] transition [touch-action:manipulation] hover:text-fg ${focusRing}`}
-                          >
-                            {genre.name}
-                          </a>
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
+            {/* Episode selector */}
+            <section className="mt-7">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-bold text-fg">
+                  Episodes
+                </h2>
+                {loadingSeason && (
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-accent" />
                 )}
               </div>
-            </div>
 
-            {detail.overview && (
+              {realSeasons.length > 1 && (
+                <div
+                  className="mb-3 flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Choose season"
+                >
+                  {realSeasons.map((s) => (
+                    <button
+                      key={s.season_number}
+                      type="button"
+                      onClick={() => changeSeason(s.season_number)}
+                      aria-pressed={s.season_number === season}
+                      className={`min-h-[44px] rounded-[5px] border px-3 py-2.5 text-sm font-bold transition ${
+                        s.season_number === season
+                          ? 'border-transparent bg-accent text-accent-ink'
+                          : 'border-[#463b49] text-[#bfb2c1] hover:bg-[#332735] hover:text-fg'
+                      }`}
+                    >
+                      Season {s.season_number}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Episode grid */}
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5">
+                {episodes.map((ep) => (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    onClick={() => setEpisode(ep.episode_number)}
+                    aria-current={
+                      ep.episode_number === episode ? 'true' : undefined
+                    }
+                    aria-label={`Episode ${ep.episode_number}: ${ep.name}`}
+                    title={ep.name}
+                    className={`relative flex min-h-[44px] select-none items-center justify-center rounded-[5px] text-sm font-bold tabular-nums transition duration-150 active:scale-95 ${
+                      ep.episode_number === episode
+                        ? 'bg-accent text-accent-ink'
+                        : 'border border-[#463b49] bg-surface text-[#bfb2c1] hover:bg-[#332735] hover:text-fg'
+                    }`}
+                  >
+                    {ep.episode_number}
+                  </button>
+                ))}
+              </div>
+
+              {/* Current episode info */}
+              {currentEpisode && (
+                <div className="mt-4 rounded-lg border border-[#463b49] bg-surface/40 p-3">
+                  <div className="flex gap-3">
+                    {currentEpisode.still_path && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={img(currentEpisode.still_path, 'w300')}
+                        alt=""
+                        className="h-16 w-28 shrink-0 rounded object-cover"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-fg">
+                        {currentEpisode.name}
+                      </p>
+                      {currentEpisode.runtime && (
+                        <p className="mt-0.5 text-xs text-faint">
+                          {currentEpisode.runtime} min
+                        </p>
+                      )}
+                      {currentEpisode.overview && (
+                        <p className="mt-1 text-xs leading-relaxed text-muted line-clamp-2">
+                          {currentEpisode.overview}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Synopsis */}
+            {description && (
               <section className="mt-7">
                 <h2 className="font-display text-lg font-extrabold tracking-tight text-fg">
                   Synopsis
                 </h2>
-                {detail.tagline && (
-                  <p className="mt-1 text-sm italic text-faint">
-                    {detail.tagline}
-                  </p>
-                )}
                 <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#bfb2c1]">
-                  {detail.overview}
+                  {description}
                 </p>
               </section>
             )}
 
-            <WhereToWatch
-              providers={detail.providers}
-              tmdbUrl={detail.tmdbUrl}
-            />
-
-            {season !== null && (
-              <section
-                id="episodes"
-                className="mt-9 scroll-mt-24"
-                aria-labelledby="episode-guide"
-              >
-                <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h2
-                    id="episode-guide"
-                    className="font-display text-lg font-extrabold tracking-tight text-fg"
-                  >
-                    Episode guide
-                  </h2>
-                  <span className="text-sm text-faint">
-                    Season {season}
-                    {episodes.length > 0
-                      ? ` · ${episodes.length} episodes`
-                      : ''}
-                  </span>
-                </div>
-                {detail.seasons.length > 1 && (
-                  <nav
-                    aria-label="Choose season"
-                    className="mb-3 flex flex-wrap gap-2"
-                  >
-                    {detail.seasons.map((item) => (
-                      <Link
-                        key={item.number}
-                        href={`/drama/${detail.id}?season=${item.number}#episodes`}
-                        scroll={false}
-                        passHref
-                      >
-                        <a
-                          aria-current={
-                            item.number === season ? 'true' : undefined
-                          }
-                          className={`inline-flex min-h-[44px] items-center rounded-[5px] border px-3 py-2.5 text-sm font-bold transition [touch-action:manipulation] ${focusRing} ${
-                            item.number === season
-                              ? 'border-transparent bg-accent text-accent-ink'
-                              : 'border-[#463b49] text-[#bfb2c1] hover:bg-[#332735] hover:text-fg'
-                          }`}
-                        >
-                          Season {item.number}
-                        </a>
-                      </Link>
-                    ))}
-                  </nav>
-                )}
-                {episodes.length > 0 ? (
-                  <ol className="divide-y divide-line/50 rounded-xl border border-line/60 bg-surface/40">
-                    {episodes.map((episode) => {
-                      const details = [
-                        formatDate(episode.airDate),
-                        episode.runtime ? `${episode.runtime} min` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ');
-                      return (
-                        <li
-                          key={episode.id}
-                          className="flex gap-3 p-3 sm:gap-4"
-                        >
-                          {episode.still && (
-                            // eslint-disable-next-line @next/next/no-img-element -- TMDB serves pre-sized episode stills.
-                            <img
-                              src={episode.still}
-                              alt=""
-                              loading="lazy"
-                              className="aspect-video hidden w-32 shrink-0 self-start rounded-lg object-cover sm:block"
-                            />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <h3 className="text-sm font-semibold text-fg [overflow-wrap:anywhere]">
-                              <span className="mr-2 tabular-nums text-faint">
-                                {episode.number}
-                              </span>
-                              {episode.name}
-                            </h3>
-                            {details && (
-                              <p className="mt-0.5 text-xs text-faint">
-                                {details}
-                              </p>
-                            )}
-                            {episode.overview && (
-                              <p className="mt-1.5 text-sm leading-relaxed text-muted line-clamp-2">
-                                {episode.overview}
-                              </p>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                ) : (
-                  <p role="status" className="text-sm text-muted">
-                    {episodesFailed
-                      ? 'The episode guide could not be loaded. Reload to try again.'
-                      : 'No episodes are listed for this season yet.'}
-                  </p>
-                )}
-              </section>
-            )}
-
-            {detail.cast.length > 0 && (
-              <section className="mt-9" aria-labelledby="drama-cast">
-                <h2
-                  id="drama-cast"
-                  className="mb-3 font-display text-lg font-extrabold tracking-tight text-fg"
-                >
+            {/* Cast */}
+            {show.credits?.cast && show.credits.cast.length > 0 && (
+              <section className="mt-7">
+                <h2 className="font-display text-lg font-extrabold tracking-tight text-fg">
                   Cast
                 </h2>
-                <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-                  {detail.cast.map((member) => (
-                    <li key={member.id} className="min-w-0">
-                      <div className="aspect-w-2 aspect-h-3 relative overflow-hidden rounded-xl bg-surface-2">
-                        <div>
-                          <span className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#3a2940] via-[#26202c] to-[#17141c] p-3 text-center text-sm font-bold leading-tight text-fg/70 [overflow-wrap:anywhere]">
-                            {member.name}
-                          </span>
-                          {member.photo && (
-                            // eslint-disable-next-line @next/next/no-img-element -- TMDB serves pre-sized profile photos.
-                            <img
-                              src={member.photo}
-                              alt=""
-                              loading="lazy"
-                              className="relative z-10 h-full w-full object-cover"
-                            />
-                          )}
-                        </div>
+                <div className="mt-3 flex gap-3 overflow-x-auto pb-2">
+                  {show.credits.cast.slice(0, 12).map((person) => (
+                    <div
+                      key={person.id}
+                      className="flex w-20 shrink-0 flex-col items-center text-center"
+                    >
+                      <div className="h-16 w-16 overflow-hidden rounded-full bg-surface-2">
+                        {person.profile_path ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={img(person.profile_path, 'w185')}
+                            alt=""
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-lg font-bold text-muted">
+                            {person.name.charAt(0)}
+                          </div>
+                        )}
                       </div>
-                      <p className="mt-2 truncate text-sm font-semibold text-fg">
-                        {member.name}
+                      <p className="mt-1.5 text-xs font-semibold leading-tight text-fg">
+                        {person.name}
                       </p>
-                      {member.character && (
-                        <p className="truncate text-xs text-muted">
-                          {member.character}
+                      {person.character && (
+                        <p className="mt-0.5 text-[10px] leading-tight text-faint">
+                          {person.character}
                         </p>
                       )}
-                    </li>
+                    </div>
                   ))}
-                </ul>
+                </div>
               </section>
             )}
 
-            <TmdbAttribution className="mt-10 text-xs text-faint" />
+            <p className="mt-8 text-xs text-faint">
+              Metadata from{' '}
+              <a
+                href={`https://www.themoviedb.org/tv/${show.id}`}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                TMDB
+              </a>
+              .
+            </p>
           </div>
 
-          <aside className="mt-10 lg:mt-0" aria-labelledby="drama-similar">
-            <h2
-              id="drama-similar"
-              className="mb-3 font-display text-lg font-extrabold tracking-tight text-fg"
-            >
-              More like this
-            </h2>
-            <div className="flex flex-col gap-3">
-              {similar.length === 0 && (
-                <p className="text-sm text-muted">
-                  No similar dramas found yet.
-                </p>
-              )}
-              {similar.map((item) => (
-                <Link key={item.id} href={`/drama/${item.id}`} passHref>
-                  <a
-                    className={`flex min-h-[88px] gap-3 overflow-hidden rounded-lg border border-[#463b49] bg-surface/40 p-2 transition [touch-action:manipulation] hover:bg-surface-2 ${focusRing}`}
-                  >
-                    <span className="relative flex h-[72px] w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-surface-2">
-                      {item.poster && (
-                        // eslint-disable-next-line @next/next/no-img-element -- TMDB serves pre-sized poster images.
-                        <img
-                          src={item.poster}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                    </span>
-                    <span className="min-w-0 self-center">
-                      <span className="block font-semibold text-fg [overflow-wrap:anywhere]">
-                        {item.name}
-                      </span>
-                      <span className="mt-1 block text-xs text-muted">
-                        {item.year || 'J-drama'}
-                      </span>
-                    </span>
-                  </a>
-                </Link>
-              ))}
+          {/* Right rail */}
+          <aside className="mt-10 lg:mt-0">
+            <div className="mb-3 flex gap-2 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setAsideTab('info')}
+                className={tabClass(asideTab === 'info')}
+              >
+                Details
+              </button>
+              <button
+                type="button"
+                onClick={() => setAsideTab('companion')}
+                className={tabClass(asideTab === 'companion')}
+              >
+                <SparklesIcon className="h-5 w-5 shrink-0" aria-hidden />
+                Companion
+              </button>
             </div>
+
+            {asideTab === 'companion' ? (
+              <CompanionChat
+                seed={seed}
+                animeId={-show.id}
+                episode={episode}
+                total={episodes.length}
+                mediaKind="drama"
+              />
+            ) : (
+              <div className="space-y-4">
+                {/* Poster */}
+                {show.poster_path && (
+                  <div className="overflow-hidden rounded-xl">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img(show.poster_path, 'w500')}
+                      alt={show.name}
+                      className="w-full"
+                    />
+                  </div>
+                )}
+
+                {/* Quick facts */}
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-faint">Seasons</span>
+                    <span className="font-semibold text-fg">
+                      {show.number_of_seasons}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-faint">Episodes</span>
+                    <span className="font-semibold text-fg">
+                      {show.number_of_episodes}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-faint">Status</span>
+                    <span className="font-semibold text-fg">{show.status}</span>
+                  </div>
+                  {show.networks?.[0] && (
+                    <div className="flex justify-between">
+                      <span className="text-faint">Network</span>
+                      <span className="font-semibold text-fg">
+                        {show.networks[0].name}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </aside>
         </div>
       </main>
-      <Footer />
+
+      <CompanionFab
+        seed={seed}
+        animeId={-show.id}
+        episode={episode}
+        total={episodes.length}
+        mediaKind="drama"
+      />
     </>
   );
 };
 
-export default DramaDetailPage;
+const DramaWatchPage = (
+  props: InferGetServerSidePropsType<typeof getServerSideProps>
+) => (
+  <DramaWatch
+    key={`${props.show.id}:${props.initialSeason}:${props.initialEpisode}:${props.resumeSaved}`}
+    {...props}
+  />
+);
+
+export default DramaWatchPage;
