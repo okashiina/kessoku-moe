@@ -87,6 +87,7 @@ export const discoverJDrama = async (page = 1): Promise<DiscoverResponse> =>
   tmdbFetch<DiscoverResponse>('/discover/tv', {
     with_origin_country: 'JP',
     with_genres: '18',
+    without_genres: '16',
     sort_by: 'popularity.desc',
     page: String(page),
     language: 'en-US',
@@ -95,12 +96,21 @@ export const discoverJDrama = async (page = 1): Promise<DiscoverResponse> =>
 export const searchDrama = async (
   query: string,
   page = 1
-): Promise<DiscoverResponse> =>
-  tmdbFetch<DiscoverResponse>('/search/tv', {
+): Promise<DiscoverResponse> => {
+  const data = await tmdbFetch<DiscoverResponse>('/search/tv', {
     query,
     page: String(page),
     language: 'en-US',
   });
+  // TMDB search/tv has no genre or origin filter params, so we post-filter:
+  // keep only JP-origin live-action (exclude genre 16 = Animation).
+  data.results = data.results.filter(
+    (s) =>
+      (s.origin_country?.includes('JP') || s.original_language === 'ja') &&
+      !(s.genre_ids ?? []).includes(16)
+  );
+  return data;
+};
 
 export const getShow = async (id: number): Promise<TmdbShow> =>
   tmdbFetch<TmdbShow>(`/tv/${id}`, {
@@ -116,14 +126,23 @@ export const getSeason = async (
     language: 'en-US',
   });
 
-export const getTrending = async (): Promise<DiscoverResponse> =>
-  tmdbFetch<DiscoverResponse>('/trending/tv/week', {
+export const getTrending = async (): Promise<DiscoverResponse> => {
+  const data = await tmdbFetch<DiscoverResponse>('/trending/tv/week', {
     language: 'en-US',
   });
+  // Trending is global — post-filter to JP live-action only.
+  data.results = data.results.filter(
+    (s) =>
+      (s.origin_country?.includes('JP') || s.original_language === 'ja') &&
+      !(s.genre_ids ?? []).includes(16)
+  );
+  return data;
+};
 
 export const getPopularJDrama = async (page = 1): Promise<DiscoverResponse> =>
   tmdbFetch<DiscoverResponse>('/discover/tv', {
     with_origin_country: 'JP',
+    without_genres: '16',
     sort_by: 'vote_count.desc',
     'vote_average.gte': '7',
     page: String(page),
@@ -134,6 +153,7 @@ export const getRecentJDrama = async (page = 1): Promise<DiscoverResponse> =>
   tmdbFetch<DiscoverResponse>('/discover/tv', {
     with_origin_country: 'JP',
     with_genres: '18',
+    without_genres: '16',
     sort_by: 'first_air_date.desc',
     'first_air_date.lte': new Date().toISOString().slice(0, 10),
     page: String(page),
