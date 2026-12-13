@@ -15,6 +15,7 @@ const NAV_LINKS = [
   { label: 'Browse', href: '/browse' },
   { label: 'Manga', href: '/manga' },
   { label: 'Cartoon', href: '/cartoon' },
+  { label: 'Drama', href: '/drama' },
   { label: 'Schedule', href: '/schedule' },
   { label: 'My List', href: '/watchlist' },
 ];
