@@ -2,6 +2,8 @@ import type { NextApiRequest } from 'next';
 
 import { LRUCache } from 'lru-cache';
 
+import { ANILIST_ENDPOINT as ENDPOINT } from '@utility/anilistEndpoint';
+
 // Server-side identity. The client is never trusted for who is subscribing: we
 // take the AniList bearer token, resolve the real viewer from AniList, and cache
 // it briefly (token -> viewer) so a burst of writes doesn't re-query each time.
@@ -13,7 +15,6 @@ export interface Viewer {
   avatar?: string | null;
 }
 
-const ENDPOINT = 'https://graphql.anilist.co';
 const VIEWER_Q = 'query { Viewer { id name avatar { large medium } } }';
 
 const cache = new LRUCache<string, Viewer>({ max: 5000, ttl: 60_000 });

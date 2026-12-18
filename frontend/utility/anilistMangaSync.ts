@@ -1,4 +1,5 @@
 import { authHeader, type AniListSession } from './anilistAuth';
+import { ANILIST_ENDPOINT as ENDPOINT } from './anilistEndpoint';
 import { getAniListWrite } from './anilistWrite';
 import {
   getMangaScore,
@@ -20,7 +21,6 @@ import {
   type MangaProgressMap,
 } from './mangaProgress';
 
-const ENDPOINT = 'https://graphql.anilist.co';
 type AniMangaStatus =
   | 'CURRENT'
   | 'COMPLETED'

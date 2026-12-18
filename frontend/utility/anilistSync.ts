@@ -4,6 +4,7 @@ import {
   type AniListSession,
   type ScoreFormat,
 } from './anilistAuth';
+import { ANILIST_ENDPOINT as ENDPOINT } from './anilistEndpoint';
 import { getAniListWrite } from './anilistWrite';
 import { clearScore, getScore, getScoreMap, setScore } from './listScore';
 import {
@@ -53,8 +54,6 @@ import {
 //     un-marking can't be re-marked from the stale remote progress.
 // A progress advance still bumps the status forward only and never rewrites a
 // status it does not model (DROPPED / PAUSED / REPEATING).
-
-const ENDPOINT = 'https://graphql.anilist.co';
 
 const STATUSES: AniStatus[] = [
   'CURRENT',

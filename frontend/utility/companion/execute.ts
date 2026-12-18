@@ -5,6 +5,8 @@ import {
   studioPage,
 } from '@animeflix/api';
 
+import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
+
 import {
   recapEpisode,
   recapEpisodes,
@@ -233,7 +235,6 @@ const lookupStudio = async (
 // fields ONLY (name, image, the canonical Japanese voice actor; never a bio or
 // `description`) — closes that gap without a codegen round, mirroring how
 // provider.ts talks to its endpoint directly.
-const ANILIST_ENDPOINT = 'https://graphql.anilist.co/';
 
 // Shared selection. NOTE: AniList's Character root rejects an explicit `id: null`
 // (it reads it as "find id null" → Not Found), so we can't declare both $id and

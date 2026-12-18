@@ -7,13 +7,12 @@ import { NextSeo } from 'next-seo';
 import Card from '@components/anime/Card';
 import Header from '@components/Header';
 import progressBar from '@components/Progress';
+import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
 
 // Character detail page — mirrors /staff/[id] and /studio/[id]. AniList has no
 // generated SDK op for a single Character, and the frontend consumes
 // @animeflix/api as a built dist (so adding one would need a codegen + rebuild),
 // so this fetches AniList directly for the exact AnimeInfo fields Card needs.
-
-const ANILIST_ENDPOINT = 'https://graphql.anilist.co/';
 
 const CHARACTER_PAGE_QUERY = `
 query CharacterPage($id: Int) {
