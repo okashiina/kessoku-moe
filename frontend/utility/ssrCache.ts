@@ -37,10 +37,21 @@ export async function cached<T>(
   const hit = store.get(key);
   if (hit && hit.exp > now) return hit.value as T;
 
-  const value = await fn();
+  // Stale-on-error: when a refresh fails (AniList rate limit, upstream block) or
+  // comes back empty, keep serving the last good value instead of blanking the
+  // page. Expired entries stay in the map (bounded by MAX_ENTRIES) for this.
+  let value: T;
+  try {
+    value = await fn();
+  } catch (err) {
+    if (hit) return hit.value as T;
+    throw err;
+  }
+  if (isEmpty(value) && hit) return hit.value as T;
 
   // Only cache a real result; let failures/empties retry next time.
   if (!isEmpty(value)) {
+    store.delete(key); // re-insert so eviction order tracks freshness
     store.set(key, { value, exp: now + ttlMs });
     if (store.size > MAX_ENTRIES) {
       const oldest = store.keys().next().value;

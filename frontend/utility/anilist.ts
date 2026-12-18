@@ -211,7 +211,7 @@ const HOME_QUERY = /* GraphQL */ `
   }
 `;
 
-const EMPTY_HOME: HomeData = {
+export const EMPTY_HOME: HomeData = {
   spotlight: [],
   trending: [],
   popular: [],
