@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
+import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
 import { getDb, hasDb, schema } from '@utility/db/client';
 import { bearer } from '@utility/db/viewer';
 import { fetchMangaDetail, mangaSearchTitles } from '@utility/manga';
@@ -27,7 +28,6 @@ const LOOKBACK_SECONDS =
     ? Number(process.env.PUSH_LOOKBACK_SECONDS)
     : 3 * 3600;
 
-const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const ID_CHUNK = 50;
 
 // ponytail: cap how many distinct manga we resolve per run so a large bell list

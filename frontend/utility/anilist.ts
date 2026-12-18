@@ -1,5 +1,6 @@
 import { request } from 'graphql-request';
 
+import { ANILIST_ENDPOINT } from './anilistEndpoint';
 import { getTitleLang, pickTitle } from './titleLang';
 
 // ---------------------------------------------------------------------------
@@ -12,7 +13,7 @@ import { getTitleLang, pickTitle } from './titleLang';
 // Spotlight (cast at the call site, as browse.tsx does).
 // ---------------------------------------------------------------------------
 
-export const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
+export { ANILIST_ENDPOINT };
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
