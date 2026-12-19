@@ -1,5 +1,5 @@
 import { authHeader, type AniListSession } from './anilistAuth';
-import { ANILIST_ENDPOINT as ENDPOINT } from './anilistEndpoint';
+import { ANILIST_ENDPOINT as ENDPOINT, anilistFetch } from './anilistEndpoint';
 import { getAniListWrite } from './anilistWrite';
 import {
   getMangaScore,
@@ -97,7 +97,7 @@ const gql = async <T>(
   token?: string
 ): Promise<T | null> => {
   try {
-    const res = await fetch(ENDPOINT, {
+    const res = await anilistFetch(ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -5,7 +5,7 @@ import {
   studioPage,
 } from '@animeflix/api';
 
-import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
+import { ANILIST_ENDPOINT, anilistFetch } from '@utility/anilistEndpoint';
 
 import {
   recapEpisode,
@@ -305,7 +305,7 @@ const fetchCharacter = async (vars: {
   const payload = byId
     ? { query: CHARACTER_BY_ID, variables: { id: vars.id } }
     : { query: CHARACTER_BY_SEARCH, variables: { search: vars.name } };
-  const res = await fetch(ANILIST_ENDPOINT, {
+  const res = await anilistFetch(ANILIST_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),

@@ -1,6 +1,6 @@
 import { ClientError, GraphQLClient } from 'graphql-request';
 
-import { aniListEndpoint, kitsuEndpoint } from './constants';
+import { aniListEndpoint, aniListFetch, kitsuEndpoint } from './constants';
 import { getSdk as aniSdk } from './generated/aniList';
 import {
   getSdk as kitsuSdk,
@@ -14,6 +14,7 @@ export type { FillerKind } from './filler';
 
 const aniListClient = new GraphQLClient(aniListEndpoint, {
   headers: {},
+  fetch: aniListFetch,
 });
 
 const kitsuClient = new GraphQLClient(kitsuEndpoint, {

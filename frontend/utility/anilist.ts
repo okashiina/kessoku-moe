@@ -1,6 +1,6 @@
-import { request } from 'graphql-request';
+import { GraphQLClient } from 'graphql-request';
 
-import { ANILIST_ENDPOINT } from './anilistEndpoint';
+import { ANILIST_ENDPOINT, anilistFetch } from './anilistEndpoint';
 import { getTitleLang, pickTitle } from './titleLang';
 
 // ---------------------------------------------------------------------------
@@ -47,7 +47,9 @@ export const requestWithRetry = async <T>(
   for (let attempt = 0; ; attempt += 1) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      return await request<T>(endpoint, query, variables);
+      return await new GraphQLClient(endpoint, {
+        fetch: anilistFetch,
+      }).request<T>(query, variables);
     } catch (err) {
       if (!isRateLimited(err) || attempt >= retries) throw err;
       // Bound the wait: AniList can send a long Retry-After (its window is ~60s),

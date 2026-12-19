@@ -2,7 +2,10 @@ import type { NextApiRequest } from 'next';
 
 import { LRUCache } from 'lru-cache';
 
-import { ANILIST_ENDPOINT as ENDPOINT } from '@utility/anilistEndpoint';
+import {
+  ANILIST_ENDPOINT as ENDPOINT,
+  anilistFetch,
+} from '@utility/anilistEndpoint';
 
 // Server-side identity. The client is never trusted for who is subscribing: we
 // take the AniList bearer token, resolve the real viewer from AniList, and cache
@@ -34,7 +37,7 @@ export const resolveViewer = async (
   const hit = cache.get(token);
   if (hit) return hit;
   try {
-    const res = await fetch(ENDPOINT, {
+    const res = await anilistFetch(ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

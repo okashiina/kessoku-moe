@@ -7,7 +7,7 @@ import { NextSeo } from 'next-seo';
 import Card from '@components/anime/Card';
 import Header from '@components/Header';
 import progressBar from '@components/Progress';
-import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
+import { ANILIST_ENDPOINT, anilistFetch } from '@utility/anilistEndpoint';
 
 // Character detail page — mirrors /staff/[id] and /studio/[id]. AniList has no
 // generated SDK op for a single Character, and the frontend consumes
@@ -100,7 +100,7 @@ export const getServerSideProps: GetServerSideProps<CharacterProps> = async (
 
   let character: RawCharacter | null = null;
   try {
-    const res = await fetch(ANILIST_ENDPOINT, {
+    const res = await anilistFetch(ANILIST_ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
