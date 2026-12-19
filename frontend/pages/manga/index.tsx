@@ -17,9 +17,11 @@ import SavedRail from '@components/manga/SavedRail';
 import MangaSection from '@components/manga/Section';
 import VibeSearch from '@components/manga/VibeSearch';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 import {
   fetchMangaBrowse,
   fetchMangaHome,
+  isMangaHomeEmpty,
   MangaHome,
   MangaInfo,
 } from '@utility/manga';
@@ -64,15 +66,19 @@ const PER_PAGE = 30;
 const firstParam = (v: string | string[] | undefined): string =>
   Array.isArray(v) ? v[0] ?? '' : v ?? '';
 
+interface MangaGrid {
+  media: MangaInfo[];
+  hasNextPage: boolean;
+  currentPage: number;
+}
+
 interface MangaIndexProps {
   mode: 'home' | 'grid';
   nsfw: boolean;
   home: MangaHome | null;
-  grid: {
-    media: MangaInfo[];
-    hasNextPage: boolean;
-    currentPage: number;
-  } | null;
+  grid: MangaGrid | null;
+  /** AniList variables for the grid, so the browser can refetch it if SSR came back empty. */
+  gridVars: Record<string, unknown> | null;
 }
 
 export const getServerSideProps: GetServerSideProps<MangaIndexProps> = async ({
@@ -91,7 +97,9 @@ export const getServerSideProps: GetServerSideProps<MangaIndexProps> = async ({
 
   if (!isFiltered) {
     const home = await fetchMangaHome(nsfw);
-    return { props: { mode: 'home', nsfw, home, grid: null } };
+    return {
+      props: { mode: 'home', nsfw, home, grid: null, gridVars: null },
+    };
   }
 
   const variables: Record<string, unknown> = {
@@ -106,17 +114,38 @@ export const getServerSideProps: GetServerSideProps<MangaIndexProps> = async ({
   if (STATUSES.some((s) => s.value === status)) variables.status = status;
 
   const grid = await fetchMangaBrowse(variables, nsfw);
-  return { props: { mode: 'grid', nsfw, home: null, grid } };
+  return {
+    props: { mode: 'grid', nsfw, home: null, grid, gridVars: variables },
+  };
 };
+
+interface MangaIndexData {
+  home: MangaHome | null;
+  grid: MangaGrid | null;
+}
 
 const MangaLibrary = ({
   mode,
   nsfw,
-  home,
-  grid,
+  home: ssrHome,
+  grid: ssrGrid,
+  gridVars,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   const router = useRouter();
   progressBar.finish();
+
+  // AniList can 403 our datacenter IP and leave SSR empty; the browser can still
+  // reach it, so run the same fetch there once per page URL.
+  const { data, loading: fallbackLoading } = useClientFallback<MangaIndexData>(
+    { home: ssrHome, grid: ssrGrid },
+    (d) => (mode === 'home' ? isMangaHomeEmpty(d.home) : !d.grid?.media.length),
+    async () =>
+      mode === 'home'
+        ? { home: await fetchMangaHome(nsfw), grid: null }
+        : { home: null, grid: await fetchMangaBrowse(gridVars ?? {}, nsfw) },
+    router.asPath
+  );
+  const { home, grid } = data;
 
   const q = router.query;
   const [searchInput, setSearchInput] = useState(firstParam(q.q));
@@ -297,15 +326,17 @@ const MangaLibrary = ({
             </nav>
           </>
         )}
-        {mode === 'grid' && (!grid || grid.media.length === 0) && (
-          <div className={styles.empty}>
-            <h2>Nothing matched</h2>
-            <p>Try a different title or clear a filter.</p>
-            <button type="button" onClick={() => router.push('/manga')}>
-              Reset
-            </button>
-          </div>
-        )}
+        {mode === 'grid' &&
+          !fallbackLoading &&
+          (!grid || grid.media.length === 0) && (
+            <div className={styles.empty}>
+              <h2>Nothing matched</h2>
+              <p>Try a different title or clear a filter.</p>
+              <button type="button" onClick={() => router.push('/manga')}>
+                Reset
+              </button>
+            </div>
+          )}
       </main>
     </div>
   );

@@ -28,6 +28,33 @@ const shouldFailOver = (status: number): boolean =>
 // Index into the server paths of the one that last succeeded.
 let preferred = 0;
 
+// Per-path cooldown. A Cloudflare block (403) lasts hours, and retrying a blocked
+// IP on every SSR request keeps it flagged, so a blocked path is skipped for a
+// while. When every path is cooling down the fetch fails fast with a 503 and the
+// page renders its browser-side fallback (users' own IPs reach AniList fine).
+const BLOCK_COOLDOWN_MS = 3 * 60_000;
+const RATE_LIMIT_COOLDOWN_MS = 30_000;
+const blockedUntil: number[] = [];
+
+const cooldownFor = (res: Response): number => {
+  if (res.status === 403) return BLOCK_COOLDOWN_MS;
+  if (res.status === 429) {
+    const secs = Number(res.headers.get('retry-after'));
+    return Number.isFinite(secs) && secs > 0
+      ? Math.min(secs * 1000, BLOCK_COOLDOWN_MS)
+      : RATE_LIMIT_COOLDOWN_MS;
+  }
+  return 0;
+};
+
+const unavailable = (): Response =>
+  new Response(
+    JSON.stringify({
+      errors: [{ message: 'AniList unreachable from server' }],
+    }),
+    { status: 503, headers: { 'content-type': 'application/json' } }
+  );
+
 const serverPaths = (): string[] => {
   const relay = process.env.ANILIST_RELAY_URL;
   return relay ? [ANILIST_DIRECT_ENDPOINT, relay] : [ANILIST_DIRECT_ENDPOINT];
@@ -54,7 +81,11 @@ export const anilistFetch = async (
   }
 
   const paths = serverPaths();
-  const order = paths.map((_, i) => (preferred + i) % paths.length);
+  const now = Date.now();
+  const order = paths
+    .map((_, i) => (preferred + i) % paths.length)
+    .filter((i) => (blockedUntil[i] ?? 0) <= now);
+  if (!order.length) return unavailable();
   let lastError: unknown;
   let lastResponse: Response | undefined;
 
@@ -63,10 +94,14 @@ export const anilistFetch = async (
     try {
       // eslint-disable-next-line no-await-in-loop
       const res = await fetch(paths[idx], withTimeout(init));
-      if (!shouldFailOver(res.status) || idx === order[order.length - 1]) {
-        if (!shouldFailOver(res.status)) preferred = idx;
+      if (!shouldFailOver(res.status)) {
+        preferred = idx;
+        blockedUntil[idx] = 0;
         return res;
       }
+      const cool = cooldownFor(res);
+      if (cool) blockedUntil[idx] = Date.now() + cool;
+      if (idx === order[order.length - 1]) return res;
       lastResponse = res;
     } catch (err) {
       lastError = err;

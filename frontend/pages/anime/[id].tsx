@@ -2,60 +2,44 @@ import { GetServerSideProps, InferGetServerSidePropsType } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
 
-import { animePage, getKitsuEpisodes } from '@animeflix/api';
-import {
-  AnimeBannerFragment,
-  AnimeCastFragment,
-  AnimeInfoFragment,
-  MediaStatus,
-  MediaType,
-} from '@animeflix/api/aniList';
-import { EpisodesListFragment } from '@animeflix/api/kitsu';
+import { AnimeCastFragment, MediaStatus } from '@animeflix/api/aniList';
 import { NextSeo } from 'next-seo';
 
 import Banner from '@components/anime/Banner';
 import EpisodeSection from '@components/anime/EpisodeSection';
 import NotifyBell from '@components/anime/NotifyBell';
 import RatingSelect from '@components/anime/RatingSelect';
-import RelatedSection, {
-  type RelationItem,
-} from '@components/anime/RelatedSection';
+import RelatedSection from '@components/anime/RelatedSection';
 import Section from '@components/anime/Section';
 import SeriesCatchUp from '@components/anime/SeriesCatchUp';
 import StatusSelect from '@components/anime/StatusSelect';
 import CommentsSection from '@components/comments/CommentsSection';
 import Header from '@components/Header';
+import useClientFallback from '@hooks/useClientFallback';
+import { isAniListNotFound } from '@utility/anilist';
+import {
+  AnimeData,
+  AnimePageResponse,
+  buildAnimeData,
+  fetchAnimeDataClient,
+  fetchAnimePage,
+} from '@utility/animePageData';
 import { cached } from '@utility/ssrCache';
 
 interface AnimeProps {
-  anime: AnimeInfoFragment & AnimeBannerFragment & AnimeCastFragment;
-  recommended: AnimeInfoFragment[];
-  related: RelationItem[];
-  episodes: EpisodesListFragment;
-  status: MediaStatus | null;
-  startDate: { year: number | null; month: number | null; day: number | null };
+  /** Fully built page data, or null when SSR could not reach AniList. */
+  data: AnimeData | null;
+  /** Set with data=null: the browser fetches this AniList id itself. */
+  fallbackId: number | null;
 }
 
 // AniList rate-limits SSR from Railway's shared datacenter IP (a degraded
-// ~30 req/min), which used to throw straight out of getServerSideProps -> a 500 on
-// every anime page during a limit window. Retry a few times, then cache the result
-// so revisits are instant + stable; a total failure degrades to a (temporary)
-// notFound instead of a 500 and self-heals on the next visit once the limit clears.
-const fetchAnimePage = async (
-  animeId: number,
-  tries: number
-): Promise<Awaited<ReturnType<typeof animePage>>> => {
-  try {
-    return await animePage({ id: animeId, perPage: 12 });
-  } catch (err) {
-    if (tries <= 1) throw err;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 600);
-    });
-    return fetchAnimePage(animeId, tries - 1);
-  }
-};
-
+// ~30 req/min) and Cloudflare 403s it outright now and then, which used to
+// throw straight out of getServerSideProps -> a 500 / 404 on every anime page.
+// Retry a few times, then cache the result so revisits are instant + stable. A
+// total failure no longer 404s: the page renders and the visitor's browser (which
+// AniList does not block) fetches the same data. Only AniList's own "Not Found"
+// stays a real 404.
 export const getServerSideProps: GetServerSideProps<AnimeProps> = async (
   context
 ) => {
@@ -65,15 +49,18 @@ export const getServerSideProps: GetServerSideProps<AnimeProps> = async (
   // const so the closure below keeps the narrowed `number` (a captured `let` would
   // widen back to string | string[] and fail typecheck).
   const animeId = parseInt(id, 10);
+  if (!Number.isFinite(animeId)) return { notFound: true };
 
-  let data: Awaited<ReturnType<typeof animePage>>;
+  let data: AnimePageResponse;
   try {
     data = await cached(`anime:${id}`, 15 * 60_000, () =>
       fetchAnimePage(animeId, 3)
     );
-  } catch {
-    // AniList exhausted right now — temporary, not a real 404. Self-heals next visit.
-    return { notFound: true };
+  } catch (err) {
+    // AniList says there is no such anime: a real 404.
+    if (isAniListNotFound(err)) return { notFound: true };
+    // AniList unreachable from here right now: let the browser fetch it.
+    return { props: { data: null, fallbackId: animeId } };
   }
 
   if (!data.Media) {
@@ -82,80 +69,7 @@ export const getServerSideProps: GetServerSideProps<AnimeProps> = async (
     };
   }
 
-  let episodes: EpisodesListFragment = {
-    episodeCount: 0,
-    episodes: null,
-  };
-
-  // Kitsu is nice-to-have episode metadata, but long-runners can make it drag.
-  // Never let it block the whole detail page; AniList still gives the aired count.
-  const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
-    Promise.race([
-      p,
-      new Promise<null>((resolve) => {
-        setTimeout(() => resolve(null), ms);
-      }),
-    ]);
-
-  // dont fetch episodes if the anime hasn't released
-  if (data.Media.status !== MediaStatus.NotYetReleased) {
-    // fetch episode list
-    const { title, startDate, season } = data.Media;
-    const english = getKitsuEpisodes(title.english, season, startDate.year);
-    const romaji = getKitsuEpisodes(title.romaji, season, startDate.year);
-    const resolved = await withTimeout(Promise.all([english, romaji]), 4500);
-    if (resolved) {
-      episodes = resolved[0].episodeCount > 0 ? resolved[0] : resolved[1];
-    } else {
-      episodes = { episodeCount: 0, episodes: { nodes: [] } };
-    }
-
-    // Kitsu lag fallback: Kitsu often trails AniList for currently-airing
-    // titles — it may not list the show at all, or miss its newest episodes.
-    // AniList always knows how many have aired (nextAiringEpisode.episode - 1,
-    // or the final `episodes` total once finished), so take the larger count
-    // and keep whatever rich nodes Kitsu does have. A bare numbered entry is
-    // still fully playable: the watch page resolves sources by AniList id +
-    // episode number, not by Kitsu metadata.
-    const aired = data.Media.nextAiringEpisode
-      ? data.Media.nextAiringEpisode.episode - 1
-      : data.Media.episodes ?? 0;
-    if (aired > (episodes.episodeCount ?? 0)) {
-      episodes = {
-        episodeCount: aired,
-        episodes: episodes.episodes ?? { nodes: [] },
-      };
-    }
-  }
-
-  // Related franchise entries (sequels, side stories, OVAs, ...). Keep only
-  // ANIME nodes — relations also point at the source manga/novel, which isn't
-  // watchable here. RelatedSection handles labelling, de-duping and ordering.
-  const related: RelationItem[] = (data.Media.relations?.edges ?? [])
-    .filter(
-      (e) => e && e.node && e.node.type === MediaType.Anime && e.relationType
-    )
-    .map((e) => ({
-      relationType: e.relationType as string,
-      node: e.node as AnimeInfoFragment,
-    }));
-
-  return {
-    props: {
-      anime: data.Media,
-      recommended: data.recommended.recommendations.map(
-        (r) => r.mediaRecommendation
-      ),
-      related,
-      episodes,
-      status: data.Media.status ?? null,
-      startDate: {
-        year: data.Media.startDate?.year ?? null,
-        month: data.Media.startDate?.month ?? null,
-        day: data.Media.startDate?.day ?? null,
-      },
-    },
-  };
+  return { props: { data: await buildAnimeData(data), fallbackId: null } };
 };
 
 const EmptyState: React.FC<{ heading: string; detail: string }> = ({
@@ -357,14 +271,14 @@ const CastSection: React.FC<{
   );
 };
 
-const Anime = ({
+const AnimeView = ({
   anime,
   recommended,
   related,
   episodes,
   status,
   startDate,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+}: AnimeData) => {
   return (
     <>
       <NextSeo
@@ -453,6 +367,41 @@ const Anime = ({
       </main>
     </>
   );
+};
+
+// SSR could not reach AniList: fetch the page data in the browser instead.
+const AnimeClientFallback: React.FC<{ id: number }> = ({ id }) => {
+  const { data, loading } = useClientFallback<AnimeData | null>(
+    null,
+    (d) => d === null,
+    () => fetchAnimeDataClient(id),
+    String(id)
+  );
+
+  if (data) return <AnimeView {...data} />;
+
+  return (
+    <>
+      <NextSeo title="Anime | kessoku moe" />
+      <Header />
+      <EmptyState
+        heading={loading ? 'Loading anime…' : 'Could not load this anime'}
+        detail={
+          loading
+            ? 'Fetching the details from AniList.'
+            : 'AniList did not answer. Reload the page to try again.'
+        }
+      />
+    </>
+  );
+};
+
+const Anime = ({
+  data,
+  fallbackId,
+}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+  if (data) return <AnimeView {...data} />;
+  return <AnimeClientFallback id={fallbackId as number} />;
 };
 
 export default Anime;

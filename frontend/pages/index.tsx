@@ -8,7 +8,8 @@ import { NextSeo } from 'next-seo';
 import { CompanionDemo, SyncDemo } from '@components/landing/LandingDemos';
 import Setlist from '@components/landing/Setlist';
 import progressBar from '@components/Progress';
-import { EMPTY_SPLASH, fetchSplashData } from '@utility/anilist';
+import useClientFallback from '@hooks/useClientFallback';
+import { EMPTY_SPLASH, fetchSplashData, SplashData } from '@utility/anilist';
 import { getCartoonCatalogPage } from '@utility/cartoon';
 import { cached } from '@utility/ssrCache';
 
@@ -41,13 +42,30 @@ export const getServerSideProps = async () => {
   return { props: { ...data, cartoons } };
 };
 
+const splashIsEmpty = (d: SplashData) => d.trending.length === 0;
+
 const Splash = ({
-  trending,
-  featured,
-  demoCover,
+  trending: ssrTrending,
+  airing: ssrAiring,
+  featured: ssrFeatured,
+  demoCover: ssrDemoCover,
   cartoons,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   const router = useRouter();
+  // SSR comes back empty when AniList blocks our datacenter IP; the browser can
+  // still reach it, so refill the rails there.
+  const {
+    data: { trending, featured, demoCover },
+  } = useClientFallback<SplashData>(
+    {
+      trending: ssrTrending,
+      airing: ssrAiring,
+      featured: ssrFeatured,
+      demoCover: ssrDemoCover,
+    },
+    splashIsEmpty,
+    fetchSplashData
+  );
   useEffect(() => {
     progressBar.finish();
     router.prefetch('/home');

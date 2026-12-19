@@ -38,6 +38,16 @@ const retryAfterMs = (err: unknown): number | null => {
   return Number.isFinite(secs) ? secs * 1000 : null;
 };
 
+/**
+ * True when AniList answered "no such media" (it replies HTTP 404 with a
+ * GraphQL "Not Found." error). Anything else that throws (403 Cloudflare block,
+ * 429, 5xx, network error) means AniList is unreachable, not that the media is
+ * missing.
+ */
+export const isAniListNotFound = (err: unknown): boolean =>
+  (err as { response?: { status?: number } } | undefined)?.response?.status ===
+  404;
+
 export const requestWithRetry = async <T>(
   endpoint: string,
   query: string,

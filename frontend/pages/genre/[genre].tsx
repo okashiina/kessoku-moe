@@ -8,10 +8,18 @@ import { NextSeo } from 'next-seo';
 import Card from '@components/anime/Card';
 import Header from '@components/Header';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 
 interface GenreProps {
   searchResults: AnimeInfoFragment[];
+  /** Route genre, so the browser can refetch it if SSR came back empty. */
+  genre: string;
 }
+
+const fetchGenre = async (genre: string): Promise<AnimeInfoFragment[]> => {
+  const data = await searchGenre({ genre, perPage: 25, page: 1 });
+  return data.Page.media;
+};
 
 export const getServerSideProps: GetServerSideProps<GenreProps> = async (
   context
@@ -20,26 +28,40 @@ export const getServerSideProps: GetServerSideProps<GenreProps> = async (
 
   genre = typeof genre === 'string' ? genre : genre.join('');
 
-  const data = await searchGenre({
-    genre,
-    perPage: 25,
-    page: 1,
-  });
+  // An AniList failure (e.g. a Cloudflare 403 on our datacenter IP) used to throw
+  // out of here and 500 the page. Render empty instead; the browser refetches.
+  let searchResults: AnimeInfoFragment[] = [];
+  try {
+    searchResults = await fetchGenre(genre);
+  } catch {
+    // fall through with the empty list
+  }
 
   return {
     props: {
-      searchResults: data.Page.media,
+      searchResults,
+      genre,
     },
   };
 };
 
 const Genre = ({
-  searchResults,
+  searchResults: ssrResults,
+  genre: routeGenre,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   const router = useRouter();
   const { genre } = router.query;
 
   progressBar.finish();
+
+  const { data: searchResults, loading } = useClientFallback<
+    AnimeInfoFragment[]
+  >(
+    ssrResults,
+    (list) => list.length === 0,
+    () => fetchGenre(routeGenre),
+    router.asPath
+  );
 
   const hasResults = searchResults.length > 0;
   const genreText = typeof genre === 'string' ? genre : '';
@@ -70,12 +92,20 @@ const Genre = ({
               ))}
             </div>
           ) : (
-            <div className="genre-empty">
-              <h2>Nothing in {genreText} yet</h2>
-              <p>
-                We could not find any titles for {genreText}. Try another genre
-                from browse.
-              </p>
+            <div
+              className="genre-empty"
+              role={loading ? 'status' : undefined}
+              aria-label={loading ? 'Loading' : undefined}
+            >
+              {!loading && (
+                <>
+                  <h2>Nothing in {genreText} yet</h2>
+                  <p>
+                    We could not find any titles for {genreText}. Try another
+                    genre from browse.
+                  </p>
+                </>
+              )}
             </div>
           )}
         </main>

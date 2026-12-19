@@ -6,6 +6,7 @@ import { NextSeo } from 'next-seo';
 
 import Header from '@components/Header';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 import { ANILIST_ENDPOINT, requestWithRetry } from '@utility/anilist';
 import { base64SolidImage } from '@utility/image';
 import { pickTitle, useTitleLang } from '@utility/titleLang';
@@ -83,29 +84,33 @@ interface ScheduleProps {
   schedules: AiringSchedule[];
 }
 
-export const getServerSideProps: GetServerSideProps<
-  ScheduleProps
-> = async () => {
+// Next 7 days of airing episodes. Shared by getServerSideProps and the browser
+// fallback (used when SSR cannot reach AniList). Throws on failure.
+const fetchSchedules = async (): Promise<AiringSchedule[]> => {
   const now = Math.floor(Date.now() / 1000);
   const weekFromNow = now + 7 * 24 * 60 * 60;
 
+  // graphql-request (not global fetch) so this works on the Node 16 runtime;
+  // retry on AniList 429 so a transient rate-limit doesn't blank the schedule.
+  const json = await requestWithRetry<ScheduleData>(
+    ANILIST_ENDPOINT,
+    SCHEDULE_QUERY,
+    { airingAtGreater: now, airingAtLesser: weekFromNow }
+  );
+
+  // Keep only entries that still have media attached.
+  return (json?.Page?.airingSchedules ?? []).filter(
+    (entry) => entry.media != null
+  );
+};
+
+export const getServerSideProps: GetServerSideProps<
+  ScheduleProps
+> = async () => {
   let schedules: AiringSchedule[] = [];
 
   try {
-    // graphql-request (not global fetch) so this works on the Node 16 runtime;
-    // retry on AniList 429 so a transient rate-limit doesn't blank the schedule.
-    const json = await requestWithRetry<ScheduleData>(
-      ANILIST_ENDPOINT,
-      SCHEDULE_QUERY,
-      { airingAtGreater: now, airingAtLesser: weekFromNow }
-    );
-
-    if (json?.Page?.airingSchedules) {
-      // Keep only entries that still have media attached.
-      schedules = json.Page.airingSchedules.filter(
-        (entry) => entry.media != null
-      );
-    }
+    schedules = await fetchSchedules();
   } catch {
     // Swallow network/parse errors — render the friendly empty state instead.
   }
@@ -187,9 +192,17 @@ const ScheduleRow: React.FC<ScheduleRowProps> = ({ entry }) => {
 };
 
 const Schedule = ({
-  schedules,
+  schedules: ssrSchedules,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   progressBar.finish();
+
+  // SSR is empty when AniList blocks our datacenter IP; the browser can still
+  // reach it.
+  const { data: schedules, loading } = useClientFallback<AiringSchedule[]>(
+    ssrSchedules,
+    (list) => list.length === 0,
+    fetchSchedules
+  );
 
   // Group entries into ordered day buckets starting from today, so the page
   // reads "today first" rather than always Sunday-first.
@@ -229,7 +242,15 @@ const Schedule = ({
           Episodes airing over the next 7 days.
         </p>
 
-        {orderedDays.length > 0 ? (
+        {orderedDays.length === 0 && loading && (
+          <div
+            className="min-h-[340px]"
+            role="status"
+            aria-label="Loading schedule"
+          />
+        )}
+
+        {orderedDays.length > 0 && (
           <div className="space-y-10">
             {orderedDays.map((day, i) => (
               <section key={day.dayIndex}>
@@ -255,7 +276,9 @@ const Schedule = ({
               </section>
             ))}
           </div>
-        ) : (
+        )}
+
+        {orderedDays.length === 0 && !loading && (
           <div className="flex min-h-[340px] flex-col items-center justify-center text-center">
             <h2 className="font-display text-[26px] font-extrabold text-fg">
               Nothing scheduled

@@ -12,8 +12,10 @@ import MangaRatingSelect from '@components/manga/RatingSelect';
 import SeriesCatchUp from '@components/manga/SeriesCatchUp';
 import MangaStatusSelect from '@components/manga/StatusSelect';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
+import { isAniListNotFound } from '@utility/anilist';
 import {
-  fetchMangaDetail,
+  fetchMangaDetailStrict,
   MangaDetail,
   mangaSearchTitles,
   originLabel,
@@ -83,6 +85,12 @@ interface DetailProps {
   languages: string[];
   defaultLang: string;
   notFoundSource: boolean;
+  /**
+   * Set (with detail=null) when SSR could not reach AniList: the browser fetches
+   * the series metadata itself. Chapter sources are looked up server-side from the
+   * AniList titles, so they are unavailable until a reload reaches AniList.
+   */
+  fallbackId: number | null;
 }
 
 export const getServerSideProps: GetServerSideProps<DetailProps> = async ({
@@ -93,9 +101,27 @@ export const getServerSideProps: GetServerSideProps<DetailProps> = async ({
   if (!Number.isFinite(id)) return { notFound: true };
   const nsfw = nsfwFromCookie(req.headers.cookie);
 
-  const detail = await cached(`md:detail:${id}`, 30 * 60_000, () =>
-    fetchMangaDetail(id)
-  );
+  let detail: MangaDetail | null;
+  try {
+    detail = await cached(`md:detail:${id}`, 30 * 60_000, () =>
+      fetchMangaDetailStrict(id)
+    );
+  } catch (err) {
+    // AniList says there is no such manga: a real 404.
+    if (isAniListNotFound(err)) return { notFound: true };
+    // AniList unreachable from here right now (Cloudflare 403 on our datacenter
+    // IP): render the page and let the visitor's browser fetch the metadata.
+    return {
+      props: {
+        detail: null,
+        chaptersByLang: {},
+        languages: [],
+        defaultLang: 'en',
+        notFoundSource: true,
+        fallbackId: id,
+      },
+    };
+  }
   if (!detail) return { notFound: true };
 
   const titles = mangaSearchTitles(detail);
@@ -251,20 +277,35 @@ export const getServerSideProps: GetServerSideProps<DetailProps> = async ({
   const defaultLang = languages.find((l) => l === 'id') ?? languages[0] ?? 'en';
 
   return {
-    props: { detail, chaptersByLang, languages, defaultLang, notFoundSource },
+    props: {
+      detail,
+      chaptersByLang,
+      languages,
+      defaultLang,
+      notFoundSource,
+      fallbackId: null,
+    },
   };
 };
 
-const MangaDetailPage = ({
+interface DetailViewProps {
+  detail: MangaDetail;
+  chaptersByLang: Record<string, ChapterLite[]>;
+  languages: string[];
+  defaultLang: string;
+  notFoundSource: boolean;
+  /** Metadata came from the browser; chapter sources need a server round-trip. */
+  chaptersUnavailable?: boolean;
+}
+
+const MangaDetailView = ({
   detail,
   chaptersByLang,
   languages,
   defaultLang,
   notFoundSource,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
-  progressBar.finish();
-  if (!detail) return null;
-
+  chaptersUnavailable = false,
+}: DetailViewProps) => {
   const title =
     detail.title.english ||
     detail.title.romaji ||
@@ -273,6 +314,14 @@ const MangaDetailPage = ({
   const cover = detail.coverImage.large || detail.coverImage.medium;
   const desc = stripHtml(detail.description);
   const webtoon = defaultWebtoon(detail.countryOfOrigin);
+  let emptyChaptersNote =
+    'No chapters are available in these languages right now.';
+  if (chaptersUnavailable) {
+    emptyChaptersNote =
+      'The chapter sources could not be reached just now. Reload the page in a moment to try again.';
+  } else if (notFoundSource) {
+    emptyChaptersNote = "We couldn't match this title to a chapter source yet.";
+  }
 
   return (
     <>
@@ -428,9 +477,7 @@ const MangaDetailPage = ({
                   No readable chapters found
                 </h3>
                 <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">
-                  {notFoundSource
-                    ? "We couldn't match this title to a chapter source yet."
-                    : 'No chapters are available in these languages right now.'}
+                  {emptyChaptersNote}
                 </p>
               </div>
             )}
@@ -444,6 +491,72 @@ const MangaDetailPage = ({
       </main>
     </>
   );
+};
+
+// SSR could not reach AniList: fetch the series metadata in the browser instead.
+const MangaDetailClientFallback: React.FC<{ id: number }> = ({ id }) => {
+  const { data: detail, loading } = useClientFallback<MangaDetail | null>(
+    null,
+    (d) => d === null,
+    () => fetchMangaDetailStrict(id),
+    String(id)
+  );
+
+  if (detail) {
+    return (
+      <MangaDetailView
+        detail={detail}
+        chaptersByLang={{}}
+        languages={[]}
+        defaultLang="en"
+        notFoundSource
+        chaptersUnavailable
+      />
+    );
+  }
+
+  return (
+    <>
+      <NextSeo title="Manga | kessoku moe" />
+      <Header />
+      <main className="bg-canvas pb-20">
+        <div className="mx-auto w-full max-w-screen-xl px-4 py-24 text-center sm:px-6 lg:px-8">
+          <h1 className="font-display text-xl font-extrabold tracking-tight text-fg sm:text-2xl">
+            {loading ? 'Loading manga…' : 'Could not load this manga'}
+          </h1>
+          <p className="mt-2 text-sm text-muted">
+            {loading
+              ? 'Fetching the details from AniList.'
+              : 'AniList did not answer. Reload the page to try again.'}
+          </p>
+        </div>
+      </main>
+    </>
+  );
+};
+
+const MangaDetailPage = ({
+  detail,
+  chaptersByLang,
+  languages,
+  defaultLang,
+  notFoundSource,
+  fallbackId,
+}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+  progressBar.finish();
+  if (detail) {
+    return (
+      <MangaDetailView
+        detail={detail}
+        chaptersByLang={chaptersByLang}
+        languages={languages}
+        defaultLang={defaultLang}
+        notFoundSource={notFoundSource}
+      />
+    );
+  }
+  if (fallbackId !== null) return <MangaDetailClientFallback id={fallbackId} />;
+  return null;
 };
 
 export default MangaDetailPage;

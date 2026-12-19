@@ -1,0 +1,13 @@
+# Staff, studio and character pages each cost several AniList API calls per
+# hit; crawlers walking them by id helped get our server IPs blocked by
+# AniList's Cloudflare (Dec 2026). Keep crawlers on the anime/manga pages.
+User-agent: *
+Crawl-delay: 10
+Disallow: /api/
+Disallow: /staff/
+Disallow: /studio/
+Disallow: /character/
+Disallow: /search
+Disallow: /read/
+Disallow: /settings
+Disallow: /auth/

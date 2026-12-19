@@ -8,6 +8,7 @@ import { NextSeo } from 'next-seo';
 import Header from '@components/Header';
 import MangaCard from '@components/manga/Card';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 import { fetchMangaBrowse, MangaInfo } from '@utility/manga';
 import { nsfwFromCookie } from '@utility/nsfw';
 
@@ -76,18 +77,37 @@ const PER_PAGE = 30;
 const firstParam = (v: string | string[] | undefined): string =>
   Array.isArray(v) ? v[0] ?? '' : v ?? '';
 
+interface MangaGrid {
+  media: MangaInfo[];
+  hasNextPage: boolean;
+  currentPage: number;
+}
+
 interface BrowseProps {
   nsfw: boolean;
   activeGenre: string;
   activeTag: string;
   activeSort: string;
   page: number;
-  grid: {
-    media: MangaInfo[];
-    hasNextPage: boolean;
-    currentPage: number;
-  } | null;
+  grid: MangaGrid | null;
 }
+
+// Same AniList variables for SSR and for the browser fallback.
+const gridVariables = (
+  activeGenre: string,
+  activeTag: string,
+  activeSort: string,
+  page: number
+): Record<string, unknown> => {
+  const variables: Record<string, unknown> = {
+    page,
+    perPage: PER_PAGE,
+    sort: [activeSort],
+  };
+  if (activeGenre) variables.genre_in = [activeGenre];
+  if (activeTag) variables.tag_in = [activeTag];
+  return variables;
+};
 
 export const getServerSideProps: GetServerSideProps<BrowseProps> = async ({
   query,
@@ -112,28 +132,39 @@ export const getServerSideProps: GetServerSideProps<BrowseProps> = async ({
     };
   }
 
-  const variables: Record<string, unknown> = {
-    page,
-    perPage: PER_PAGE,
-    sort: [activeSort],
-  };
-  if (activeGenre) variables.genre_in = [activeGenre];
-  if (activeTag) variables.tag_in = [activeTag];
-
-  const grid = await fetchMangaBrowse(variables, nsfw);
+  const grid = await fetchMangaBrowse(
+    gridVariables(activeGenre, activeTag, activeSort, page),
+    nsfw
+  );
   return {
     props: { nsfw, activeGenre, activeTag, activeSort, page, grid },
   };
 };
 
 const Browse = ({
+  nsfw,
   activeGenre,
   activeTag,
   activeSort,
-  grid,
+  page,
+  grid: ssrGrid,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   const router = useRouter();
   progressBar.finish();
+
+  // SSR comes back empty when AniList blocks our datacenter IP; the browser can
+  // still reach it, so run the same query there once per page URL.
+  const { data: grid, loading: gridLoading } =
+    useClientFallback<MangaGrid | null>(
+      ssrGrid,
+      (g) => Boolean(activeGenre || activeTag) && !g?.media.length,
+      () =>
+        fetchMangaBrowse(
+          gridVariables(activeGenre, activeTag, activeSort, page),
+          nsfw
+        ),
+      router.asPath
+    );
 
   const activeLabel = activeGenre || activeTag;
   const sortLabel =
@@ -300,7 +331,7 @@ const Browse = ({
           </>
         )}
 
-        {activeLabel && (!grid || grid.media.length === 0) && (
+        {activeLabel && !gridLoading && (!grid || grid.media.length === 0) && (
           <div className={styles.empty}>
             <h2>Nothing here yet</h2>
             <p>Try another genre or tag to find something worth reading.</p>
