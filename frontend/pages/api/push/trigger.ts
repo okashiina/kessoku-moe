@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
-import { ANILIST_ENDPOINT } from '@utility/anilistEndpoint';
+import { ANILIST_ENDPOINT, anilistFetch } from '@utility/anilistEndpoint';
 import { getDb, hasDb, schema } from '@utility/db/client';
 import { bearer } from '@utility/db/viewer';
 import { fetchMangaDetail, mangaSearchTitles } from '@utility/manga';
@@ -78,7 +78,7 @@ const fetchSchedulesForChunk = async (
   while (hasNext) {
     try {
       // eslint-disable-next-line no-await-in-loop
-      const resp = await fetch(ANILIST_ENDPOINT, {
+      const resp = await anilistFetch(ANILIST_ENDPOINT, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

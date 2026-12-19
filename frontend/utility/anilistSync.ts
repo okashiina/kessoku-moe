@@ -4,7 +4,7 @@ import {
   type AniListSession,
   type ScoreFormat,
 } from './anilistAuth';
-import { ANILIST_ENDPOINT as ENDPOINT } from './anilistEndpoint';
+import { ANILIST_ENDPOINT as ENDPOINT, anilistFetch } from './anilistEndpoint';
 import { getAniListWrite } from './anilistWrite';
 import { clearScore, getScore, getScoreMap, setScore } from './listScore';
 import {
@@ -146,7 +146,7 @@ const gql = async <T>(
   signal?: AbortSignal
 ): Promise<T | null> => {
   try {
-    const res = await fetch(ENDPOINT, {
+    const res = await anilistFetch(ENDPOINT, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
