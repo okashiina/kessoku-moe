@@ -23,8 +23,9 @@ import { coverSrc } from '@components/home/HomePoster';
 import SectionHeading from '@components/home/SectionHeading';
 import progressBar from '@components/Progress';
 import styles from '@styles/Home.module.css';
-import { fetchHomeData } from '@utility/anilist';
+import { EMPTY_HOME, fetchHomeData } from '@utility/anilist';
 import { base64SolidImage } from '@utility/image';
+import { cached } from '@utility/ssrCache';
 import { pickTitle, useTitle, useTitleLang } from '@utility/titleLang';
 
 const asCards = (media: unknown) => media as AnimeInfoFragment[];
@@ -51,7 +52,15 @@ const GENRES = [
 ];
 
 export const getServerSideProps = async () => {
-  const data = await fetchHomeData();
+  // Cache like the splash: AniList runs a ~30 req/min limit and all SSR traffic
+  // shares one egress IP (the relay), so an uncached /home intermittently came
+  // back rate-limited with every rail empty. A failed refresh serves the last good
+  // copy (stale-on-error in ssrCache); only a cold miss can still render empty.
+  const data = await cached('home:content', 10 * 60_000, async () => {
+    const d = await fetchHomeData();
+    if (!d.trending.length) throw new Error('home empty (rate-limited)');
+    return d;
+  }).catch(() => EMPTY_HOME);
   return { props: { ...data } };
 };
 
