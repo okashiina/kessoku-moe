@@ -22,8 +22,9 @@ import CoverflowCarousel, {
 import { coverSrc } from '@components/home/HomePoster';
 import SectionHeading from '@components/home/SectionHeading';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 import styles from '@styles/Home.module.css';
-import { EMPTY_HOME, fetchHomeData } from '@utility/anilist';
+import { EMPTY_HOME, fetchHomeData, HomeData } from '@utility/anilist';
 import { base64SolidImage } from '@utility/image';
 import { cached } from '@utility/ssrCache';
 import { pickTitle, useTitle, useTitleLang } from '@utility/titleLang';
@@ -128,16 +129,43 @@ const TrendingRow: React.FC<{ anime: AnimeInfoFragment; rank: number }> = ({
   );
 };
 
+const homeIsEmpty = (d: HomeData) => d.trending.length === 0;
+
 const Home = ({
-  spotlight,
-  trending,
-  popular,
-  topRated,
-  thisSeason,
-  recentlyAdded,
-  airing,
+  spotlight: ssrSpotlight,
+  trending: ssrTrending,
+  popular: ssrPopular,
+  topRated: ssrTopRated,
+  thisSeason: ssrThisSeason,
+  recentlyAdded: ssrRecentlyAdded,
+  airing: ssrAiring,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   progressBar.finish();
+
+  // AniList blocks our datacenter egress now and then, which leaves SSR with
+  // empty rails. The browser can still reach AniList, so refill them there.
+  const { data } = useClientFallback<HomeData>(
+    {
+      spotlight: ssrSpotlight,
+      trending: ssrTrending,
+      popular: ssrPopular,
+      topRated: ssrTopRated,
+      thisSeason: ssrThisSeason,
+      recentlyAdded: ssrRecentlyAdded,
+      airing: ssrAiring,
+    },
+    homeIsEmpty,
+    fetchHomeData
+  );
+  const {
+    spotlight,
+    trending,
+    popular,
+    topRated,
+    thisSeason,
+    recentlyAdded,
+    airing,
+  } = data;
 
   const trendingList = asCards(trending).slice(0, 6);
   const seasonList = asCards(thisSeason);

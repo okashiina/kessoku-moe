@@ -18,6 +18,7 @@ import AnimeVibeSearch from '@components/anime/VibeSearch';
 import WatchlistButton from '@components/anime/WatchlistButton';
 import Header from '@components/Header';
 import progressBar from '@components/Progress';
+import useClientFallback from '@hooks/useClientFallback';
 import { ANILIST_ENDPOINT, requestWithRetry } from '@utility/anilist';
 import { cached } from '@utility/ssrCache';
 import { useTitle } from '@utility/titleLang';
@@ -153,12 +154,36 @@ const PER_PAGE = 30;
 const firstParam = (value: string | string[] | undefined): string =>
   Array.isArray(value) ? value[0] ?? '' : value ?? '';
 
-interface BrowseProps {
+interface BrowseResult {
   media: AniListMedia[];
   hasNextPage: boolean;
   currentPage: number;
-  loadError: boolean;
 }
+
+interface BrowseProps extends BrowseResult {
+  loadError: boolean;
+  /** AniList variables for this page, so the browser can refetch if SSR came back empty. */
+  fallbackVars: Record<string, unknown>;
+}
+
+// Same query + mapping as getServerSideProps, run from the browser when SSR could
+// not reach AniList (Cloudflare blocks our datacenter IP, not visitors').
+const fetchBrowseClient = async (
+  variables: Record<string, unknown>
+): Promise<BrowseResult> => {
+  const json = await requestWithRetry<BrowseData>(
+    ANILIST_ENDPOINT,
+    BROWSE_QUERY,
+    variables
+  );
+  return {
+    media: json?.Page?.media ?? [],
+    hasNextPage: json?.Page?.pageInfo?.hasNextPage ?? false,
+    currentPage:
+      json?.Page?.pageInfo?.currentPage ??
+      ((variables.page as number | undefined) || 1),
+  };
+};
 
 export const getServerSideProps: GetServerSideProps<BrowseProps> = async (
   context
@@ -217,6 +242,7 @@ export const getServerSideProps: GetServerSideProps<BrowseProps> = async (
       hasNextPage,
       currentPage,
       loadError,
+      fallbackVars: variables,
     },
   };
 };
@@ -274,15 +300,32 @@ const SelectFilter: React.FC<SelectFilterProps> = ({
 );
 
 const Browse = ({
-  media,
-  hasNextPage,
-  currentPage,
-  loadError,
+  media: ssrMedia,
+  hasNextPage: ssrHasNextPage,
+  currentPage: ssrCurrentPage,
+  loadError: ssrLoadError,
+  fallbackVars,
 }: InferGetServerSidePropsType<typeof getServerSideProps>) => {
   const router = useRouter();
 
+  const { data: browseData, loading: fallbackLoading } =
+    useClientFallback<BrowseResult>(
+      {
+        media: ssrMedia,
+        hasNextPage: ssrHasNextPage,
+        currentPage: ssrCurrentPage,
+      },
+      (d) => d.media.length === 0,
+      () => fetchBrowseClient(fallbackVars),
+      router.asPath
+    );
+  const { media, hasNextPage, currentPage } = browseData;
+  // A browser refill that worked (media present) is not a load error anymore.
+  const loadError = ssrLoadError && media.length === 0;
+
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [routeLoading, setLoading] = useState(false);
+  const loading = routeLoading || fallbackLoading;
   const resultsRef = useRef<HTMLDivElement>(null);
   const featuredTitle = useTitle(media[0]?.title);
   useEffect(() => {
@@ -361,6 +404,9 @@ const Browse = ({
   const catalogStatus = loadError
     ? 'Catalog temporarily unavailable'
     : `${media.length} titles on this page · ${sortLabel}`;
+  let emptyHeading = 'No matches this time.';
+  if (fallbackLoading) emptyHeading = 'Finding your lineup…';
+  else if (loadError) emptyHeading = 'The lineup is taking a break.';
   const sortNames: Record<string, string> = {
     Popularity: 'Popular',
     Score: 'Top rated',
@@ -588,30 +634,30 @@ const Browse = ({
             </>
           ) : (
             <div className={styles.empty}>
-              <h2>
-                {loadError
-                  ? 'The lineup is taking a break.'
-                  : 'No matches this time.'}
-              </h2>
-              <p>
-                {loadError
-                  ? 'We could not reach the anime catalog. Your filters are still here. Give it another try.'
-                  : 'Try another genre or remove a filter to give more stories a chance.'}
-              </p>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={
-                  loadError
-                    ? () =>
-                        router.replace(router.asPath, undefined, {
-                          scroll: false,
-                        })
-                    : reset
-                }
-              >
-                {loadError ? 'Try again' : 'Reset filters'}
-              </button>
+              <h2>{emptyHeading}</h2>
+              {!fallbackLoading && (
+                <>
+                  <p>
+                    {loadError
+                      ? 'We could not reach the anime catalog. Your filters are still here. Give it another try.'
+                      : 'Try another genre or remove a filter to give more stories a chance.'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={
+                      loadError
+                        ? () =>
+                            router.replace(router.asPath, undefined, {
+                              scroll: false,
+                            })
+                        : reset
+                    }
+                  >
+                    {loadError ? 'Try again' : 'Reset filters'}
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

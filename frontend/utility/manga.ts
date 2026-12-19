@@ -95,6 +95,15 @@ const EMPTY_HOME: MangaHome = {
   newReleases: [],
 };
 
+/** True when every rail is empty (AniList unreachable or rate-limited). */
+export const isMangaHomeEmpty = (home: MangaHome | null): boolean =>
+  !home ||
+  (home.trending.length === 0 &&
+    home.popular.length === 0 &&
+    home.topRated.length === 0 &&
+    home.manhwa.length === 0 &&
+    home.newReleases.length === 0);
+
 interface RawPage<T> {
   media: T[];
 }
@@ -161,16 +170,27 @@ const DETAIL_QUERY = /* GraphQL */ `
   }
 `;
 
+/**
+ * Like fetchMangaDetail but throws when AniList is unreachable, so callers can
+ * tell "AniList is down" (throws) from "no such manga" (null / a 404 error, see
+ * isAniListNotFound).
+ */
+export const fetchMangaDetailStrict = async (
+  id: number
+): Promise<MangaDetail | null> => {
+  const data = await requestWithRetry<RawDetail>(
+    ANILIST_ENDPOINT,
+    DETAIL_QUERY,
+    { id }
+  );
+  return data.Media ?? null;
+};
+
 export const fetchMangaDetail = async (
   id: number
 ): Promise<MangaDetail | null> => {
   try {
-    const data = await requestWithRetry<RawDetail>(
-      ANILIST_ENDPOINT,
-      DETAIL_QUERY,
-      { id }
-    );
-    return data.Media ?? null;
+    return await fetchMangaDetailStrict(id);
   } catch {
     return null;
   }
