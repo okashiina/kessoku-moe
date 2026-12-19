@@ -32,11 +32,13 @@ import RateShowPrompt from '@components/watch/RateShowPrompt';
 import RoomUI from '@components/watch/RoomUI';
 import SourcePlayer from '@components/watch/SourcePlayer';
 import WatchControls from '@components/watch/WatchControls';
+import useClientFallback from '@hooks/useClientFallback';
 import { useSyncPlayer } from '@hooks/useSyncPlayer';
 import { setAnime } from '@slices/anime';
 import { setEpisode } from '@slices/episode';
 import { setTotalEpisodes } from '@slices/gogoApi';
 import { initialiseStore, useDispatch, useSelector } from '@store/store';
+import { isAniListNotFound } from '@utility/anilist';
 import { getResumeEpisode } from '@utility/progress';
 import { useRoom } from '@utility/room';
 import { useRoomUnread } from '@utility/roomChatStore';
@@ -45,11 +47,20 @@ import { convertToDate, convertToTime } from '@utility/time';
 import { pickTitle, useTitleLang } from '@utility/titleLang';
 import { arrayToString } from '@utility/utils';
 
-interface WatchProps {
+interface WatchData {
   anime: AnimeInfoFragment & AnimeBannerFragment;
   recommended: (AnimeInfoFragment & AnimeBannerFragment)[];
   related: RelationItem[];
 }
+
+interface WatchProps {
+  /** Fully built page data, or null when SSR could not reach AniList. */
+  data: WatchData | null;
+  /** Set with data=null: the browser fetches this AniList id itself. */
+  fallbackId: number | null;
+}
+
+type WatchResponse = Awaited<ReturnType<typeof watchPage>>;
 
 // Read a co-watch room code off the URL once, at render time, before the
 // episode-sync effect rewrites the URL (which would otherwise drop ?room=).
@@ -67,7 +78,7 @@ const readRoomParam = (): string | undefined => {
 const fetchWatch = async (
   id: number,
   tries: number
-): Promise<Awaited<ReturnType<typeof watchPage>>> => {
+): Promise<WatchResponse> => {
   try {
     return await watchPage({ id, perPage: 20 });
   } catch (err) {
@@ -97,50 +108,50 @@ const fetchAnime = async (
   }
 };
 
-export const getServerSideProps: GetServerSideProps<WatchProps> = async (
-  context
-) => {
-  const store = initialiseStore();
+// Plain pass-through for the browser, where there is no SSR cache to share.
+const uncached = <T,>(_key: string, _ttl: number, fn: () => Promise<T>) => fn();
 
-  const { id } = context.params;
-  const { episode } = context.query;
-
-  const animeId = parseInt(arrayToString(id), 10);
-  store.dispatch(setAnime(animeId));
-
-  if (episode) {
-    store.dispatch(setEpisode(parseInt(arrayToString(episode), 10)));
-  }
-
-  // AniList intermittently 429s an SSR fetch from the shared Railway datacenter IP,
-  // which used to throw straight out of getServerSideProps and 500 the whole watch
-  // page. Cache the result per instance (short TTL, cuts repeat AniList hits) and
-  // retry transient failures; on a hard failure return notFound (404), not a 500.
-  let data: Awaited<ReturnType<typeof watchPage>>;
+/**
+ * Loads everything the watch page renders. Shared by getServerSideProps (with
+ * the per-instance SSR cache) and the browser fallback (no cache), so the
+ * watch query, its lighter anime-detail fallback and the prop building stay in
+ * one place. Resolves null when AniList has no such anime; rejects when AniList
+ * is unreachable (Cloudflare 403, 429, 5xx, network).
+ */
+const loadWatchData = async (
+  animeId: number,
+  tries: number,
+  cache: typeof cached = uncached
+): Promise<WatchData | null> => {
+  let data: WatchResponse;
   try {
-    data = await cached(`watch:${animeId}`, 15 * 60_000, () =>
-      fetchWatch(animeId, 3)
+    data = await cache(`watch:${animeId}`, 15 * 60_000, () =>
+      fetchWatch(animeId, tries)
     );
-  } catch {
-    // The heavy watch query got rate-limited (AniList 429s our shared Railway IP).
-    // Fall back to the lighter anime-detail data, which shares the `anime:<id>` cache
-    // the detail/browse pages already warmed -- so clicking play on a title you just
-    // opened still renders + gives the player its title, instead of a hard 404.
+  } catch (watchErr) {
+    if (isAniListNotFound(watchErr)) return null;
+    // The heavy watch query failed (rate limit / block). Fall back to the
+    // lighter anime-detail data, which shares the `anime:<id>` cache the
+    // detail/browse pages already warmed -- so clicking play on a title you just
+    // opened still renders + gives the player its title.
     try {
-      const fallback = await cached(`anime:${animeId}`, 15 * 60_000, () =>
-        fetchAnime(animeId, 3)
+      const fallback = await cache(`anime:${animeId}`, 15 * 60_000, () =>
+        fetchAnime(animeId, tries)
       );
-      if (!fallback.Media) return { notFound: true };
+      if (!fallback.Media) return null;
       data = {
         anime: fallback.Media,
         recommended: { recommendations: [] },
-      } as Awaited<ReturnType<typeof watchPage>>;
-    } catch {
-      return { notFound: true };
+      } as WatchResponse;
+    } catch (animeErr) {
+      if (isAniListNotFound(animeErr)) return null;
+      throw animeErr;
     }
   }
 
-  const recommended = data.recommended.recommendations.map(
+  if (!data.anime) return null;
+
+  const recommended = (data.recommended?.recommendations ?? []).map(
     (anime) => anime.mediaRecommendation
   );
 
@@ -155,21 +166,56 @@ export const getServerSideProps: GetServerSideProps<WatchProps> = async (
       node: e.node as AnimeInfoFragment,
     }));
 
+  return { anime: data.anime, recommended, related };
+};
+
+export const getServerSideProps: GetServerSideProps<WatchProps> = async (
+  context
+) => {
+  const store = initialiseStore();
+
+  const { id } = context.params;
+  const { episode } = context.query;
+
+  const animeId = parseInt(arrayToString(id), 10);
+  if (!Number.isFinite(animeId)) return { notFound: true };
+  store.dispatch(setAnime(animeId));
+
+  if (episode) {
+    store.dispatch(setEpisode(parseInt(arrayToString(episode), 10)));
+  }
+
+  // AniList rate-limits (429) and Cloudflare-blocks (403) our Railway egress
+  // IPs. Both used to end here as a 404 on EVERY watch page, so "Watch now" was
+  // dead whenever the server was blocked (Dec 2026). Now only AniList's own
+  // "Not Found" is a 404; when AniList is unreachable from the server the page
+  // renders and the visitor's browser (which AniList does not block) fetches
+  // the same data -- the pattern the anime/manga pages already use.
+  let data: WatchData | null;
+  try {
+    data = await loadWatchData(animeId, 3, cached);
+  } catch {
+    return {
+      props: {
+        data: null,
+        fallbackId: animeId,
+        initialReduxState: store.getState(),
+      },
+    };
+  }
+
+  if (!data) return { notFound: true };
+
   return {
     props: {
-      anime: data.anime,
-      recommended,
-      related,
+      data,
+      fallbackId: null,
       initialReduxState: store.getState(),
     },
   };
 };
 
-const Watch = ({
-  anime,
-  recommended,
-  related,
-}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+const WatchView = ({ anime, recommended, related }: WatchData) => {
   // finish the progress bar
   progressBar.finish();
 
@@ -597,6 +643,50 @@ const Watch = ({
       />
     </>
   );
+};
+
+// SSR could not reach AniList: fetch the watch data in the browser instead.
+const WatchClientFallback: React.FC<{ id: number }> = ({ id }) => {
+  const { data, loading } = useClientFallback<WatchData | null>(
+    null,
+    (d) => d === null,
+    () => loadWatchData(id, 2),
+    String(id)
+  );
+
+  // Keep the top progress bar from hanging while the browser fetch runs.
+  useEffect(() => {
+    progressBar.finish();
+  }, []);
+
+  if (data) return <WatchView {...data} />;
+
+  return (
+    <>
+      <NextSeo title="Watch | kessoku moe" />
+      <Header />
+      <div className="mt-10 px-4 sm:px-6 lg:px-8">
+        <div className="border-t border-line py-10 text-center">
+          <h2 className="font-display text-xl font-extrabold tracking-tight text-fg sm:text-2xl">
+            {loading ? 'Loading episode…' : 'Could not load this anime'}
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            {loading
+              ? 'Fetching the details from AniList.'
+              : 'AniList did not answer. Reload the page to try again.'}
+          </p>
+        </div>
+      </div>
+    </>
+  );
+};
+
+const Watch = ({
+  data,
+  fallbackId,
+}: InferGetServerSidePropsType<typeof getServerSideProps>) => {
+  if (data) return <WatchView {...data} />;
+  return <WatchClientFallback id={fallbackId as number} />;
 };
 
 export default Watch;
