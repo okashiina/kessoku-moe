@@ -53,6 +53,11 @@ const DramaPlayer = ({ tmdbId, season, episode }: Props) => {
 
   const src = getDramaProvider(provider).build(tmdbId, season, episode);
 
+  // Cross-origin error pages also fire onLoad. Keep recovery available.
+  const fallback = getDramaProvider(
+    provider === 'embedwave' ? 'vidlink' : 'embedwave'
+  );
+
   const [stalled, setStalled] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout>>();
 
@@ -165,8 +170,14 @@ const DramaPlayer = ({ tmdbId, season, episode }: Props) => {
       </div>
 
       <p className="text-xs text-faint">
-        Not playing? Some servers don&apos;t carry every title. Try another
-        server above.
+        Not playing?{' '}
+        <button
+          type="button"
+          className="font-medium text-fg underline underline-offset-2"
+          onClick={() => pickProvider(fallback.id)}
+        >
+          Try {fallback.name}
+        </button>
       </p>
     </div>
   );
