@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import HlsPlayer, { type Subtitle } from '@components/watch/HlsPlayer';
 
 import DramaPlayer from './DramaPlayer';
 
 // Prioritises our native HlsPlayer (server-side source resolution) and falls
-// back to iframe embeds when sources aren't available. The source API races
-// upstream providers with a 4s timeout, so the user never stalls long.
+// back to iframe embeds when sources aren't available.
 
 interface Source {
   url: string;
@@ -36,26 +35,38 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
   const [provider, setProvider] = useState('');
   const [qIdx, setQIdx] = useState(0);
 
-  const resolve = useCallback(() => {
+  const [attempt, setAttempt] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+
+  const switchToEmbed = () => {
+    pending.current?.abort();
+    setPhase('embed');
+  };
+
+  useEffect(() => {
     setPhase('loading');
     setSources([]);
     setSubtitles([]);
     setQIdx(0);
 
     const controller = new AbortController();
-    // Client-side timeout — 15s max. DramaCool needs multiple hops (search +
-    // episode page + server page + AES decrypt) so give it room.
-    const timer = setTimeout(() => controller.abort(), 15000);
-    let superseded = false;
+    pending.current = controller;
+    // A cold multi-hop lookup can outlast 15s. Skip stays available throughout.
+    const timer = setTimeout(() => {
+      controller.abort();
+      setPhase('embed');
+    }, 35000);
 
     fetch(
-      `/api/drama/sources?tmdbId=${tmdbId}&season=${season}&episode=${episode}`,
+      `/api/drama/sources?tmdbId=${tmdbId}&season=${season}&episode=${episode}${
+        attempt ? '&retry=1' : ''
+      }`,
       // no-store: older responses were cached 10 min with now-dead tokens.
       { signal: controller.signal, cache: 'no-store' }
     )
       .then((r) => r.json() as Promise<SourceResponse>)
       .then((data) => {
-        if (superseded) return;
+        if (controller.signal.aborted) return;
         if (data.mode === 'direct' && data.sources && data.sources.length > 0) {
           const proxied = data.sources.map((s) => {
             if (s.isM3U8) {
@@ -75,24 +86,27 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
         }
       })
       .catch(() => {
-        if (!superseded) setPhase('embed');
+        if (!controller.signal.aborted) setPhase('embed');
       })
       .finally(() => clearTimeout(timer));
 
     return () => {
-      superseded = true;
+      pending.current = null;
       clearTimeout(timer);
       controller.abort();
     };
-  }, [tmdbId, season, episode]);
-
-  useEffect(() => resolve(), [resolve]);
+  }, [tmdbId, season, episode, attempt]);
 
   // ---- Embed fallback (the common path for most J-dramas) ----
   if (phase === 'embed') {
     return (
       <div className="space-y-2.5">
-        <DramaPlayer tmdbId={tmdbId} season={season} episode={episode} />
+        <DramaPlayer
+          tmdbId={tmdbId}
+          season={season}
+          episode={episode}
+          onRetryDirect={() => setAttempt((n) => n + 1)}
+        />
       </div>
     );
   }
@@ -109,7 +123,7 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
         </div>
         <button
           type="button"
-          onClick={() => setPhase('embed')}
+          onClick={switchToEmbed}
           className="text-xs font-medium text-faint underline-offset-2 hover:text-fg hover:underline"
         >
           Skip &mdash; use embed servers
@@ -127,8 +141,8 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
         onQuality={setQIdx}
         provider={provider}
         subtitles={subtitles}
-        onUseEmbed={() => setPhase('embed')}
-        onUnplayable={() => setPhase('embed')}
+        onUseEmbed={switchToEmbed}
+        onUnplayable={switchToEmbed}
       />
       <div className="flex flex-wrap items-center gap-2 text-xs text-faint">
         <span className="bg-aurora/20 rounded-full px-2.5 py-0.5 font-semibold text-accent">
@@ -138,7 +152,7 @@ const DramaSourcePlayer = ({ tmdbId, season, episode }: Props) => {
         <span className="mx-1">&middot;</span>
         <button
           type="button"
-          onClick={() => setPhase('embed')}
+          onClick={switchToEmbed}
           className="underline underline-offset-2 hover:text-fg"
         >
           Switch to embed server

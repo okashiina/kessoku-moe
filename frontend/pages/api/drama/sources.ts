@@ -153,7 +153,8 @@ export default async function handler(
   const e = String(episode || '1');
   const cacheKey = `${id}:${s}:${e}`;
 
-  if (isNegCached(cacheKey)) {
+  // Manual retries can recover after a transient upstream outage.
+  if (req.query.retry !== '1' && isNegCached(cacheKey)) {
     res.setHeader('Cache-Control', 'private, max-age=120');
     return res.json({ mode: 'embed' });
   }
@@ -166,6 +167,7 @@ export default async function handler(
 
   const winner = main || backup;
   if (winner) {
+    negativeCache.delete(cacheKey);
     // Signed CDN URLs rotate; a cached copy 403s. Never cache direct hits.
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
@@ -179,18 +181,21 @@ export default async function handler(
   // Slower (multiple hops) but covers J/K/C-dramas that moonflix/vidzy miss.
   const titles = await getTmdbTitles(id);
   if (titles) {
-    // Race ViewAsian and DramaCool in parallel — first hit wins.
-    const [vaSources, dcSources] = await Promise.all([
-      tryViewAsian(titles.name, Number(s), Number(e), titles.altNames),
-      tryDramaCool(titles.name, Number(s), Number(e)),
-    ]);
-
-    let scrapeWinner: typeof vaSources = null;
-    if (vaSources?.length) scrapeWinner = vaSources;
-    else if (dcSources?.length) scrapeWinner = dcSources;
+    // Keep the preferred provider, without waiting for a slower backup on hit.
+    const backupSources = tryDramaCool(titles.name, Number(s), Number(e)).catch(
+      () => null
+    );
+    const vaSources = await tryViewAsian(
+      titles.name,
+      Number(s),
+      Number(e),
+      titles.altNames
+    ).catch(() => null);
+    const scrapeWinner = vaSources?.length ? vaSources : await backupSources;
     const scrapeProvider = vaSources?.length ? 'viewasian' : 'dramacool';
 
-    if (scrapeWinner) {
+    if (scrapeWinner?.length) {
+      negativeCache.delete(cacheKey);
       // Signed CDN URLs rotate; a cached copy 403s. Never cache direct hits.
       res.setHeader('Cache-Control', 'private, no-store');
       return res.json({

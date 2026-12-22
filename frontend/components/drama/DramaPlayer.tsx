@@ -14,9 +14,10 @@ interface Props {
   tmdbId: number;
   season: number;
   episode: number;
+  onRetryDirect: () => void;
 }
 
-const DramaPlayer = ({ tmdbId, season, episode }: Props) => {
+const DramaPlayer = ({ tmdbId, season, episode, onRetryDirect }: Props) => {
   const [provider, setProviderState] = useState(() => {
     if (typeof window === 'undefined') return dramaEmbedProviders[0].id;
     try {
@@ -149,6 +150,13 @@ const DramaPlayer = ({ tmdbId, season, episode }: Props) => {
         <span className="mr-0.5 text-xs font-medium uppercase tracking-wide text-faint">
           Server
         </span>
+        <button
+          type="button"
+          onClick={onRetryDirect}
+          className="rounded-full border border-line/70 bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
+        >
+          Kessoku
+        </button>
         {dramaEmbedProviders.map((p) => {
           const active = p.id === provider;
           return (
