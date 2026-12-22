@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 import { tryDramaCool } from '@utility/dramaCoolProvider';
+import { rankSources, type Candidate } from '@utility/dramaQuality';
 import { getShow } from '@utility/tmdb';
 import { tryViewAsian } from '@utility/viewAsianProvider';
 
@@ -48,11 +49,27 @@ interface BackupApiResponse {
   sources?: UpstreamSource[];
 }
 
+function candidates(
+  provider: string,
+  sources: UpstreamSource[] = [],
+  extra?: string
+): Candidate[] {
+  const rows = extra ? [...sources, { url: extra, quality: 'auto' }] : sources;
+  return rows
+    .filter((src) => typeof src?.url === 'string' && src.url)
+    .map(({ url, quality }) => ({
+      provider,
+      url,
+      quality: quality || 'auto',
+      isM3U8: /[.]m3u8(?:[?#]|$)/i.test(url),
+    }));
+}
+
 async function tryMain(
   id: string,
   s: string,
   e: string
-): Promise<{ url: string; quality: string; isM3U8: boolean } | null> {
+): Promise<Candidate[] | null> {
   const params = new URLSearchParams({ tmdb: id, s, e });
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -70,17 +87,15 @@ async function tryMain(
       base: raw._base ?? raw.base,
     };
     if (data?.available === false) return null;
-    const url =
-      data?.sources?.find((src) => src?.url)?.url ||
-      (data?.m3u8_path && data?.base
-        ? new URL(data.m3u8_path, `${data.base}/`).href
-        : null);
-    if (!url) return null;
-    return {
-      url,
-      quality: data.sources?.find((src) => src?.url)?.quality || 'auto',
-      isM3U8: url.includes('.m3u8'),
-    };
+    let extra: string | undefined;
+    if (data.m3u8_path && data.base) {
+      try {
+        extra = new URL(data.m3u8_path, `${data.base}/`).href;
+      } catch {
+        // A malformed alternate must not discard the explicit sources.
+      }
+    }
+    return candidates('moonflix', data.sources || [], extra);
   } catch {
     clearTimeout(t);
     return null;
@@ -91,7 +106,7 @@ async function tryBackup(
   id: string,
   s: string,
   e: string
-): Promise<{ url: string; quality: string; isM3U8: boolean } | null> {
+): Promise<Candidate[] | null> {
   const params = new URLSearchParams({ type: 'tv', tmdb: id, s, e });
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -104,9 +119,10 @@ async function tryBackup(
     if (!resp.ok) return null;
     const data: BackupApiResponse = await resp.json();
     if (data?.available === false) return null;
-    const url = data?.m3u8 || data?.sources?.find((src) => src?.url)?.url;
-    if (!url) return null;
-    return { url, quality: 'auto', isM3U8: url.includes('.m3u8') };
+    return candidates('vidzy', [
+      ...(data.m3u8 ? [{ url: data.m3u8 }] : []),
+      ...(data.sources || []),
+    ]);
   } catch {
     clearTimeout(t);
     return null;
@@ -165,14 +181,14 @@ export default async function handler(
     tryBackup(id, s, e),
   ]);
 
-  const winner = main || backup;
+  const [winner] = await rankSources([...(main || []), ...(backup || [])]);
   if (winner) {
     negativeCache.delete(cacheKey);
     // Signed CDN URLs rotate; a cached copy 403s. Never cache direct hits.
     res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
       mode: 'direct',
-      provider: main ? 'moonflix' : 'vidzy',
+      provider: winner.provider,
       sources: [winner],
     });
   }
@@ -201,7 +217,9 @@ export default async function handler(
       return res.json({
         mode: 'direct',
         provider: scrapeProvider,
-        sources: scrapeWinner,
+        sources: await rankSources(
+          scrapeWinner.map((src) => ({ ...src, provider: scrapeProvider }))
+        ),
       });
     }
   }

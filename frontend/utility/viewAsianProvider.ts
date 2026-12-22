@@ -170,10 +170,11 @@ async function extractVidmoly(embedUrl: string): Promise<ViewAsianResult[]> {
   const html = await vaFetch(embedUrl, 'https://zumivids.com/');
   if (!html) return [];
 
-  const m3u8Match = html.match(/file:\s*['"]([^'"]*\.m3u8[^'"]*)['"]/);
-  if (m3u8Match) {
-    return [{ url: m3u8Match[1], quality: 'auto', isM3U8: true }];
-  }
+  const playlists = Array.from(
+    html.matchAll(/file:\s*['"]([^'"]*\.m3u8[^'"]*)['"]/g),
+    (match) => ({ url: match[1], quality: 'auto', isM3U8: true })
+  );
+  if (playlists.length) return playlists;
 
   const evalMatch = html.match(
     /eval\(function\(p,a,c,k,e,d\)\{.*?\}(\(.*?\))\)/s
