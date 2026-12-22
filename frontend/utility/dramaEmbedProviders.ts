@@ -42,10 +42,10 @@ export const dramaEmbedProviders: DramaEmbedProvider[] = [
     build: (id, s, ep) => `https://nontongo.win/embed/tv/${id}/${s}/${ep}`,
   },
   {
-    // Verified frameable. Good fallback.
+    // Keep the saved ID, but avoid Peachify's sandboxed inner frame.
     id: 'peachify',
-    name: 'Peachify',
-    build: (id, s, ep) => `https://peachify.net/embed/tv/${id}/${s}/${ep}`,
+    name: 'Moonflix',
+    build: (id, s, ep) => `https://player.moonflix.website/tv/${id}/${s}/${ep}`,
   },
   {
     // Redirects to videasy.to but still frameable. Also used for anime.
@@ -60,10 +60,10 @@ export const dramaEmbedProviders: DramaEmbedProvider[] = [
     build: (id, s, ep) => `https://megaplay.buzz/stream/tv/${id}/${s}/${ep}`,
   },
   {
-    // Verified frameable.
+    // EmbedWave wraps this player in a sandbox too. Keep its saved ID.
     id: 'embedwave',
-    name: 'EmbedWave',
-    build: (id, s, ep) => `https://embedwave.cc/embed/tv/${id}/${s}/${ep}`,
+    name: 'NXsha',
+    build: (id, s, ep) => `https://web.nxsha.app/embed/tv/${id}/${s}/${ep}`,
   },
   {
     // Verified frameable.
