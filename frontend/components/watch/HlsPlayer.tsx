@@ -10,6 +10,7 @@ import { ChatAlt2Icon } from '@heroicons/react/outline';
 
 import { type SkipMarkers } from '@utility/aniskip';
 import { registerAiredSource } from '@utility/companionContext';
+import { cleanCueText } from '@utility/cueText';
 import {
   type PlayerHandle,
   emitPlayerEvent,
@@ -834,7 +835,8 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       for (let i = 0; i < list.length; i += 1) {
         const c = list[i] as VTTCue;
         if (c.startTime <= time && time < c.endTime) {
-          text = text ? `${text}\n${c.text}` : c.text;
+          const line = cleanCueText(c.text);
+          if (line) text = text ? `${text}\n${line}` : line;
         }
       }
       setCueText(text);
@@ -875,10 +877,7 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
         for (let i = 0; i < cues.length; i += 1) {
           const c = cues[i] as VTTCue;
           if (c.startTime <= now) {
-            const text = c.text
-              .replace(/<[^>]+>/g, '')
-              .replace(/\s+/g, ' ')
-              .trim();
+            const text = cleanCueText(c.text).replace(/\s+/g, ' ').trim();
             if (text) items.push({ t: c.startTime, text });
           }
         }
