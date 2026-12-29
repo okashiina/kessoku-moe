@@ -40,6 +40,10 @@ services:
     environment:
       - PORT=8080
       - FLARESOLVERR_URL=http://flaresolverr:8191/v1
+      - TRANSCRIPT_DIR=/app/data/transcripts
+    volumes:
+      # The transcript database survives rebuilds.
+      - transcripts:/app/data/transcripts
     ports:
       - "8088:8080"
     mem_limit: 512m
@@ -59,3 +63,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  transcripts:

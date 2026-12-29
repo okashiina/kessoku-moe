@@ -44,6 +44,23 @@ curl http://localhost:8088/health     # {"ok":true}
 | `GET /file?url=&ref=` | non-HLS file proxy |
 | `GET /track?url=&ref=` | provider subtitle proxy for external VTT tracks |
 | `GET /subs` | external subtitle resolver/proxy (Jimaku/subdl) |
+| `GET /v1/...` | private transcript API, key required (below) |
+
+### Transcript API (`/v1`)
+
+Full episode transcripts for script writing. Send `Authorization: Bearer <key>`; keys come from `TRANSCRIPT_API_KEYS` (`name:key` pairs, empty = off). To revoke someone, remove their pair and recreate the container.
+
+| Route | Returns |
+| --- | --- |
+| `GET /v1` | this guide as JSON |
+| `GET /v1/anime?q=` | search, gives `anilistId` |
+| `GET /v1/anime/:id` | synopsis, episode count and titles |
+| `GET /v1/anime/:id/episodes/:ep/transcript` | one episode |
+| `GET /v1/anime/:id/transcripts?from=&to=` | up to 13 episodes |
+
+`lang=en|id` (`id` only when the source has human Indonesian subs), `format=json|txt|srt|vtt|brief` (`brief` = transcript plus brainstorm instructions for an AI), `timestamps=0`.
+
+Each transcript is fetched once, then kept in the `transcripts` volume. If the source site's title is not an exact match, the response carries a `warning` and is not stored.
 
 ## Frontend wiring
 

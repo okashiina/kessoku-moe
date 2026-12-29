@@ -190,6 +190,13 @@ export const hianime: Provider = {
     const subtitles = toSubtitles(cfg.subtitles);
     dbg('src', new URL(cfg.src).host, 'subs', subtitles.length);
 
-    return { provider: 'hianime', sources, subtitles, headers };
+    return {
+      provider: 'hianime',
+      sources,
+      subtitles,
+      headers,
+      matchedTitle: show.title,
+      exactTitle: params.titles.map(norm).includes(norm(show.title)),
+    };
   },
 };
