@@ -328,6 +328,14 @@ export const kaa: Provider = {
     );
     dbg('id', id, 'subs', subtitles.length);
 
-    return { provider: 'kaa', sources, subtitles, headers };
+    const wanted = params.titles.map(norm);
+    return {
+      provider: 'kaa',
+      sources,
+      subtitles,
+      headers,
+      matchedTitle: show.title_en || show.title,
+      exactTitle: [show.title, show.title_en].some((t) => t && wanted.includes(norm(t))),
+    };
   },
 };

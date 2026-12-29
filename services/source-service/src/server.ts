@@ -12,6 +12,7 @@ import {
   resolveSubtitleTracks,
   fetchSubtitleVtt,
 } from './subtitles/index.js';
+import { transcriptRoutes } from './transcripts/routes.js';
 import type { Category, WatchParams } from './types.js';
 
 const app = Fastify({ logger: true });
@@ -132,6 +133,9 @@ app.get('/subs', async (req, reply) => {
   reply.header('Cache-Control', 'public, max-age=86400');
   return reply.type('text/vtt; charset=utf-8').send(vtt);
 });
+
+// Private transcript API (key required), see README.
+await app.register(transcriptRoutes, { prefix: '/v1' });
 
 app
   .listen({ port: config.port, host: '0.0.0.0' })

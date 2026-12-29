@@ -18,6 +18,8 @@ export interface ResolveResult {
   sources: Source[];
   subtitles: Subtitle[];
   headers?: Record<string, string>; // default headers for the HLS proxy
+  matchedTitle?: string; // show title on the provider's site (transcripts check it)
+  exactTitle?: boolean; // false when the provider only had a best guess
 }
 
 export interface WatchParams {
