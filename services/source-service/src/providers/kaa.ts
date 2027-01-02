@@ -67,6 +67,21 @@ async function fsSolve(url: string): Promise<Clearance> {
   return { cookie, ua: j.solution.userAgent || UA };
 }
 
+// FlareSolverr can spend over a minute on a host that refuses connections (e.g. the
+// ISP's DNS points kaa.lt elsewhere). Any HTTP answer, even a Cloudflare 403, means
+// the host is up. "blocked" in the message opens the circuit breaker at once.
+async function assertReachable(): Promise<void> {
+  try {
+    const res = await fetch(`${API}/`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
+    });
+    await res.body?.cancel();
+  } catch {
+    throw new Error('kaa blocked: host unreachable');
+  }
+}
+
 const CLEARANCE_TTL_MS =
   Number(process.env.KAA_CLEARANCE_TTL_MS) || 45 * 60 * 1000;
 let clearanceCache: { clr: Clearance; at: number } | null = null;
@@ -76,6 +91,7 @@ async function getClearance(force = false): Promise<Clearance> {
     clearanceCache.at = now; // sliding: keep alive while actively used
     return clearanceCache.clr;
   }
+  await assertReachable();
   const clr = await fsSolve(`${API}/`);
   clearanceCache = { clr, at: now };
   return clr;
