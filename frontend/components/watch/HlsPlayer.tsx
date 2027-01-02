@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -17,7 +18,12 @@ import {
   registerPlayerHandle,
   subscribePlayerEvent,
 } from '@utility/playerBus';
-import { getEntry, markWatched, savePosition } from '@utility/progress';
+import {
+  finishEpisode,
+  getEntry,
+  markWatched,
+  savePosition,
+} from '@utility/progress';
 
 // Our own player chrome for the self-hosted (Option B) HLS stream. Native
 // `<video controls>` can't be restyled and has no skip / PiP / settings, so we
@@ -493,6 +499,21 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
     subDefaultLang,
   ]);
 
+  // Every "next episode" path (auto-next, N, the buttons) goes through here:
+  // moving on means this episode is done, so mark it however much was left.
+  const movedOnRef = useRef(false);
+  const goNext = useCallback(() => {
+    if (!onNext) return;
+    if (animeId && episode) {
+      movedOnRef.current = true;
+      finishEpisode(animeId, episode, {
+        total,
+        dur: Math.floor(videoRef.current?.duration || 0),
+      });
+    }
+    onNext();
+  }, [onNext, animeId, episode, total]);
+
   // Auto-next: reset the per-episode guards whenever the episode changes.
   useEffect(() => {
     autoFiredRef.current = false;
@@ -505,9 +526,9 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       return;
     if (duration > 0 && duration - current <= 0.6) {
       autoFiredRef.current = true;
-      onNext();
+      goNext();
     }
-  }, [current, duration, onNext, autoNext, autoNextDismissed]);
+  }, [current, duration, onNext, goNext, autoNext, autoNextDismissed]);
 
   // ---- hls.js wiring (codec shim + media-error recovery + embed fallback) ----
   useEffect(() => {
@@ -775,11 +796,19 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
     resumeTime.current = e && e.ep === episode && e.sec > 5 ? e.sec : 0;
   }, [animeId, episode]);
 
-  useEffect(() => {
+  // Layout effect: its cleanup must read the position before the stream effect's
+  // cleanup empties the <video>.
+  useLayoutEffect(() => {
     const v = videoRef.current;
     if (!v || !animeId || !episode) return undefined;
+    movedOnRef.current = false;
     let last = 0;
+    // Only write when playback moved since the last write, so leaving the page
+    // can't undo an "unwatch from here" made while paused.
+    let moved = false;
     const persist = () => {
+      if (!moved || movedOnRef.current) return;
+      moved = false;
       const t = v.currentTime;
       const dur = Math.floor(v.duration) || 0;
       // Within 90s of the end → treat as watched (drops it from "Continue watching").
@@ -790,14 +819,17 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       }
     };
     const onTime = () => {
+      moved = true;
       const now = Date.now();
       if (now - last < 5000) return; // throttle writes to ~once per 5s
       last = now;
       persist();
     };
     v.addEventListener('timeupdate', onTime);
+    v.addEventListener('pause', persist);
     return () => {
       v.removeEventListener('timeupdate', onTime);
+      v.removeEventListener('pause', persist);
       persist(); // final write on episode change / unmount
     };
   }, [animeId, episode, total]);
@@ -1192,7 +1224,8 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
   };
 
   // ---- keyboard ----
-  const onKey = (e: React.KeyboardEvent) => {
+  const onKey = (e: React.KeyboardEvent | KeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts
     if (e.key === 'Escape') {
       setHelp(false);
       setSettings(false);
@@ -1220,11 +1253,12 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       p: togglePip,
       // Next episode is a leader-only action; a follower's `n` does nothing.
       n: () => {
-        if (lockedRef.current) return;
-        onNext?.();
+        if (lockedRef.current || e.repeat) return;
+        goNext();
       },
     };
-    const fn = map[e.key];
+    // Single letters work with caps lock on too.
+    const fn = map[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (fn) {
       e.preventDefault();
       poke();
@@ -1238,6 +1272,35 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
       }
     }
   };
+
+  // Shortcuts also work when the player isn't focused (on load, after an episode
+  // change), without having to click the video, which would pause it. Anything
+  // that needs the key itself keeps it: typing, open menus and dialogs, Space on
+  // a button, and the up / down arrows that scroll the page.
+  const onKeyRef = useRef(onKey);
+  useEffect(() => {
+    onKeyRef.current = onKey;
+  });
+  useEffect(() => {
+    const onWindowKey = (e: KeyboardEvent) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (e.defaultPrevented || (el && stageRef.current?.contains(el))) return;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') return;
+      if (el?.closest('input, textarea, select, [contenteditable="true"]'))
+        return;
+      if (e.key === ' ' && el?.closest('button, a, summary, [role="button"]'))
+        return;
+      if (
+        document.querySelector(
+          '[aria-modal="true"], [role="menu"], [role="listbox"]'
+        )
+      )
+        return;
+      onKeyRef.current(e);
+    };
+    window.addEventListener('keydown', onWindowKey);
+    return () => window.removeEventListener('keydown', onWindowKey);
+  }, []);
 
   const pct = duration ? (current / duration) * 100 : 0;
   const bufPct = duration ? (buffered / duration) * 100 : 0;
@@ -1601,7 +1664,7 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
                 <div className="mt-2.5 flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onNext?.()}
+                    onClick={goNext}
                     className="flex-1 rounded-lg bg-aurora px-3 py-1.5 text-xs font-semibold text-accent-ink shadow-glow transition active:scale-95"
                   >
                     Play now
@@ -1693,7 +1756,7 @@ const HlsPlayer: React.FC<HlsPlayerProps> = ({
                       label="Next episode (n)"
                       onClick={() => {
                         if (controlsLocked) return;
-                        onNext();
+                        goNext();
                       }}
                     >
                       <NextIcon />

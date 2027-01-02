@@ -130,6 +130,19 @@ export function markWatched(
   });
 }
 
+/** Moving on to the next episode: mark `ep` watched and resume at `ep` + 1. */
+export function finishEpisode(
+  id: number,
+  ep: number,
+  opts?: { total?: number; dur?: number }
+): void {
+  markWatched(id, ep, opts);
+  store.update((prev) => ({
+    ...prev,
+    [id]: { ...prev[id], ep: ep + 1, sec: 0 },
+  }));
+}
+
 export function unmarkWatched(id: number, ep: number): void {
   ensureMigrated();
   store.update((prev) => {

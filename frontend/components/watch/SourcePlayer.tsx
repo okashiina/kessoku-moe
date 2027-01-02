@@ -75,6 +75,14 @@ const SourcePlayer: React.FC<{
     SOURCE_SERVICE ? 'loading' : 'embed'
   );
   const [sources, setSources] = useState<Source[]>([]);
+  // Which title + episode `sources` belongs to. The render that first carries a
+  // new episode still has phase 'direct' and the old stream; showing the player
+  // then would hand it the new episode with the old video near its end, and
+  // auto-next would fire again and again up to the last episode.
+  const episodeKey = `${animeId}:${episode}`;
+  const [sourcesKey, setSourcesKey] = useState('');
+  // Bumped by the "try our server" button to re-run the resolver.
+  const [attempt, setAttempt] = useState(0);
   const [subtitles, setSubtitles] = useState<Subtitle[]>([]);
   const [provider, setProvider] = useState('');
   const [qIdx, setQIdx] = useState(0);
@@ -145,6 +153,7 @@ const SourcePlayer: React.FC<{
         if (superseded) return;
         if (data.mode === 'direct' && data.sources && data.sources.length > 0) {
           setSources(data.sources);
+          setSourcesKey(`${animeId}:${episode}`);
           setSubtitles(data.subtitles || []);
           setProvider(data.provider || '');
           setPhase('direct');
@@ -173,7 +182,7 @@ const SourcePlayer: React.FC<{
   }, [animeId, episode, useDub, titlesKey, pref]);
 
   // Re-resolve whenever the episode / dub / server choice changes.
-  useEffect(() => resolve(), [resolve]);
+  useEffect(() => resolve(), [resolve, attempt]);
 
   // Fetch skip markers for the current episode (no-op without a MAL id).
   useEffect(() => {
@@ -234,7 +243,7 @@ const SourcePlayer: React.FC<{
       : 'or pick a third-party server above';
 
     const onSwitch = () => {
-      if (decodeFailed || !hasOurPlayer) resolve();
+      if (decodeFailed || !hasOurPlayer) setAttempt((n) => n + 1);
       else setPhase('direct');
     };
 
@@ -257,7 +266,7 @@ const SourcePlayer: React.FC<{
   }
 
   // ---- Loading our source ----
-  if (phase === 'loading') {
+  if (phase === 'loading' || sourcesKey !== episodeKey) {
     return (
       <div className="space-y-2.5">
         <Frame>
